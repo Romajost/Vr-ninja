@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Ninja Shadow City VR v0.3 - Autonomous Fixed</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #050510; font-family: sans-serif; }
+    #hud {
+      position: absolute; top: 15px; left: 15px; color: #00ffcc;
+      background: rgba(0, 0, 0, 0.8); padding: 12px 18px; border-radius: 10px;
+      border: 1px solid #00ffcc; pointer-events: none; z-index: 10;
+    }
+    h2 { margin: 0 0 5px 0; font-size: 18px; }
+    p { margin: 4px 0; font-size: 14px; color: #ddd; }
+    #vr-btn {
+      position: absolute; bottom: 25px; left: 50%; transform: translateX(-50%);
+      padding: 14px 28px; font-size: 18px; font-weight: bold;
+      color: #050510; background: #00ffcc; border: none; border-radius: 10px;
+      cursor: pointer; z-index: 20; box-shadow: 0 0 18px #00ffcc;
+    }
+    #vr-btn:disabled { background: #444; color: #aaa; box-shadow: none; cursor: not-allowed; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.145.0/build/three.min.js"></script>
+</head>
+<body>
+  <div id="hud">
+    <h2>NINJA SHADOW CITY VR (v0.3 - АВТОНОМКА)</h2>
+    <p>1. Посмотри вниз: видно торс, ноги и руки до плеч.</p>
+    <p>2. Руку за правое плечо -> вибрация -> зажми ВЕРХНИЙ КУРОК (Trigger), чтобы достать катану.</p>
+    <p>3. Отпустишь курок -> катана упадет на пол (можно поднять курком с пола или убрать за плечо).</p>
+    <p>4. Бей манекенов кулаками или руби катаной!</p>
+  </div>
+  <button id="vr-btn">ЗАГРУЗКА VR...</button>
+
+  <script>
+    // --- СЦЕНА И РЕНДЕР ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x070716);
+    scene.fog = new THREE.FogExp2(0x070716, 0.016);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 200);
+    const playerRig = new THREE.Group();
+    playerRig.position.set(0, 0, 3);
+    playerRig.add(camera);
+    scene.add(playerRig);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // --- ВСТРОЕННАЯ КНОПКА WEBXR С ФОЛЛБЭКОМ ДЛЯ CONTENT:// ---
+    const vrBtn = document.getElementById('vr-btn');
+    let currentSession = null;
+    let baseFloorY = 0;
+
+    if ('xr' in navigator) {
+      navigator.xr.isSessionSupported('immersive-vr').then((supported) => {
+        if (supported) {
+          vrBtn.textContent = 'ВОЙТИ В VR (QUEST 3S)';
+          vrBtn.onclick = async () => {
+            if (!currentSession) {
+              try {
+                let session = null;
+                try {
+                  session = await navigator.xr.requestSession('immersive-vr', {
+                    optionalFeatures: ['local-floor']
+                  });
+                  renderer.xr.setReferenceSpaceType('local-floor');
+                  baseFloorY = 0;
+                } catch (e) {
+                  // Фоллбэк для локальных файлов content:// в Quest Browser
+                  session = await navigator.xr.requestSession('immersive-vr');
+                  renderer.xr.setReferenceSpaceType('local');
+                  baseFloorY = 1.6;
+                  playerRig.position.y = baseFloorY;
+                }
+
+                await renderer.xr.setSession(session);
+                currentSession = session;
+                vrBtn.textContent = 'ВЫЙТИ ИЗ VR';
+                session.addEventListener('end', () => {
+                  currentSession = null;
+                  vrBtn.textContent = 'ВОЙТИ В VR (QUEST 3S)';
+                });
+              } catch (err) {
+                alert('Ошибка запуска VR: ' + err.message);
+              }
+            } else {
+              currentSession.end();
+            }
+          };
+        } else {
+          vrBtn.textContent = 'VR НЕ ПОДДЕРЖИВАЕТСЯ В ЭТОМ БРАУЗЕРЕ';
+          vrBtn.disabled = true;
+        }
+      });
+    } else {
+      vrBtn.textContent = 'WEBXR НЕ НАЙДЕН (ОТКРОЙ В QUEST BROWSER)';
+      vrBtn.disabled = true;
+    }
+
+    // --- СВЕТ ---
+    scene.add(new THREE.AmbientLight(0x505080, 1.6));
+    const moonLight = new THREE.DirectionalLight(0x88ccff, 2.2);
+    moonLight.position.set(15, 30, 10);
+    scene.add(moonLight);
+
+    // --- КРЫША И ГОРОД ---
+    const roofGeo = new THREE.BoxGeometry(24, 1, 24);
+    const roof = new THREE.Mesh(roofGeo, new THREE.MeshStandardMaterial({ color: 0x181824, roughness: 0.7 }));
+    roof.position.y = -0.5;
+    roof.add(new THREE.LineSegments(new THREE.EdgesGeometry(roofGeo), new THREE.LineBasicMaterial({ color: 0x00ffcc })));
+    scene.add(roof);
+
+    const neonColors = [0xff0055, 0x00ffcc, 0xaa00ff, 0x0088ff];
+    for (let i = 0; i < 40; i++) {
+      const w = 4 + Math.random() * 6, h = 20 + Math.random() * 50, d = 4 + Math.random() * 6;
+      const bGeo = new THREE.BoxGeometry(w, h, d);
+      const building = new THREE.Mesh(bGeo, new THREE.MeshStandardMaterial({ color: 0x0d0d1a }));
+      let bx = (Math.random() - 0.5) * 140, bz = (Math.random() - 0.5) * 140;
+      if (Math.abs(bx) < 22 && Math.abs(bz) < 22) bx += 35 * Math.sign(bx || 1);
+      building.position.set(bx, h / 2 - 25, bz);
+      building.add(new THREE.LineSegments(new THREE.EdgesGeometry(bGeo), new THREE.LineBasicMaterial({ color: neonColors[i % 4] })));
+      scene.add(building);
+    }
+
+    // --- ЗВУКИ ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(type) {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      const now = audioCtx.currentTime;
+
+      if (type === 'slash') {
+        osc.type = 'sawtooth'; osc.frequency.setValueAtTime(550, now); osc.frequency.exponentialRampToValueAtTime(90, now + 0.14);
+        gain.gain.setValueAtTime(0.3, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.14);
+        osc.start(now); osc.stop(now + 0.14);
+      } else if (type === 'punch') {
+        osc.type = 'triangle'; osc.frequency.setValueAtTime(160, now); osc.frequency.exponentialRampToValueAtTime(45, now + 0.12);
+        gain.gain.setValueAtTime(0.45, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+        osc.start(now); osc.stop(now + 0.12);
+      } else if (type === 'draw') {
+        osc.type = 'sine'; osc.frequency.setValueAtTime(900, now); osc.frequency.exponentialRampToValueAtTime(1800, now + 0.12);
+        gain.gain.setValueAtTime(0.25, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+        osc.start(now); osc.stop(now + 0.12);
+      } else if (type === 'drop') {
+        osc.type = 'triangle'; osc.frequency.setValueAtTime(700, now); osc.frequency.exponentialRampToValueAtTime(300, now + 0.08);
+        gain.gain.setValueAtTime(0.2, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
+        osc.start(now); osc.stop(now + 0.08);
+      }
+    }
+
+    // --- КОНТРОЛЛЕРЫ ---
+    const ctrlLeft = renderer.xr.getController(0);
+    const ctrlRight = renderer.xr.getController(1);
+    playerRig.add(ctrlLeft, ctrlRight);
+
+    function pulseHaptic(ctrl, intensity = 0.7, duration = 60) {
+      const gp = ctrl.userData.gamepad;
+      if (gp && gp.hapticActuators && gp.hapticActuators[0]) {
+        gp.hapticActuators[0].pulse(intensity, duration);
+      }
+    }
+
+    // --- ТЕЛО ИГРОКА (ТОРСО, НОГИ, РУКИ, НОЖНЫ ЗА СПИНОЙ) ---
+    const suitMat = new THREE.MeshStandardMaterial({ color: 0x161822, roughness: 0.6 });
+    const armorMat = new THREE.MeshStandardMaterial({ color: 0x242838, metalness: 0.4, roughness: 0.4 });
+    const neonTrimMat = new THREE.MeshBasicMaterial({ color: 0x00ffcc });
+    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.4 });
+
+    const bodyRoot = new THREE.Group();
+    scene.add(bodyRoot);
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.52, 0.2), suitMat);
+    torso.position.set(0, -0.34, 0.06);
+    const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, 0.22), armorMat);
+    chestPlate.position.set(0, -0.24, 0.06);
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.06, 0.22), neonTrimMat);
+    belt.position.set(0, -0.58, 0.06);
+    bodyRoot.add(torso, chestPlate, belt);
+
+    const scabbard = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.75, 0.06), armorMat);
+    scabbard.position.set(0.14, -0.28, 0.19);
+    scabbard.rotation.z = -0.35;
+    const holsterPoint = new THREE.Object3D();
+    holsterPoint.position.set(0.24, 0.05, 0.19);
+    bodyRoot.add(scabbard, holsterPoint);
+
+    function createLeg(offsetX) {
+      const hip = new THREE.Group();
+      hip.position.set(offsetX, -0.6, 0.06);
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.065, 0.42, 8), suitMat);
+      thigh.position.y = -0.21;
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.05, 0.42, 8), armorMat);
+      shin.position.y = -0.61;
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.07, 0.22), gloveMat);
+      foot.position.set(0, -0.82, -0.05);
+      hip.add(thigh, shin, foot);
+      bodyRoot.add(hip);
+      return hip;
+    }
+    const leftLeg = createLeg(-0.11);
+    const rightLeg = createLeg(0.11);
+
+    function createArm(isLeft) {
+      const shoulderAnchor = new THREE.Object3D();
+      shoulderAnchor.position.set(isLeft ? -0.23 : 0.23, -0.14, 0.04);
+      bodyRoot.add(shoulderAnchor);
+
+      const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.045, 1, 8), suitMat);
+      upperArm.geometry.translate(0, -0.5, 0);
+      upperArm.rotation.x = Math.PI / 2;
+
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.038, 1, 8), armorMat);
+      forearm.geometry.translate(0, -0.5, 0);
+      forearm.rotation.x = Math.PI / 2;
+
+      const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), gloveMat);
+
+      const upperArmPivot = new THREE.Group();
+      upperArmPivot.add(upperArm);
+      const forearmPivot = new THREE.Group();
+      forearmPivot.add(forearm);
+
+      scene.add(upperArmPivot, forearmPivot, elbowJoint);
+
+      const handGroup = new THREE.Group();
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.05, 0.11), gloveMat);
+      const knuckles = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.02, 0.025), neonTrimMat);
+      knuckles.position.set(0, 0.015, -0.055);
+      const wristBand = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.055, 0.03), neonTrimMat);
+      wristBand.position.set(0, 0, 0.055);
+      handGroup.add(palm, knuckles, wristBand);
+      scene.add(handGroup);
+
+      return { shoulderAnchor, upperArmPivot, forearmPivot, elbowJoint, handGroup, isLeft };
+    }
+
+    const leftArm = createArm(true);
+    const rightArm = createArm(false);
+
+    // --- ФИЗИЧЕСКАЯ КАТАНА ---
+    const katana = new THREE.Group();
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.24, 8), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+    handle.rotation.x = Math.PI / 2;
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.015), new THREE.MeshStandardMaterial({ color: 0xffaa00, metalness: 0.8 }));
+    guard.position.z = -0.12;
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.035, 0.95), new THREE.MeshStandardMaterial({ color: 0x00ffff, emissive: 0x006688, metalness: 0.9 }));
+    blade.position.z = -0.6;
+    katana.add(handle, guard, blade);
+    scene.add(katana);
+
+    let katanaState = 'holstered';
+    let holdingHand = null;
+    let katanaVel = new THREE.Vector3();
+    let katanaAngVel = new THREE.Vector3();
+    let prevHandPosL = new THREE.Vector3();
+    let prevHandPosR = new THREE.Vector3();
+    let handVelL = new THREE.Vector3();
+    let handVelR = new THREE.Vector3();
+
+    let nearHolsterL = false, nearHolsterR = false;
+
+    function onTriggerDown(handName, ctrl) {
+      const handPos = new THREE.Vector3();
+      ctrl.getWorldPosition(handPos);
+
+      const holsterWorldPos = new THREE.Vector3();
+      holsterPoint.getWorldPosition(holsterWorldPos);
+
+      if (katanaState === 'holstered' && handPos.distanceTo(holsterWorldPos) < 0.45) {
+        katanaState = 'held';
+        holdingHand = handName;
+        playSound('draw');
+        pulseHaptic(ctrl, 0.9, 90);
+        return;
+      }
+
+      if (katanaState === 'dropped' && handPos.distanceTo(katana.position) < 0.6) {
+        katanaState = 'held';
+        holdingHand = handName;
+        katanaVel.set(0, 0, 0);
+        playSound('draw');
+        pulseHaptic(ctrl, 0.8, 70);
+      }
+    }
+
+    function onTriggerUp(handName, ctrl) {
+      if (katanaState === 'held' && holdingHand === handName) {
+        const handPos = new THREE.Vector3();
+        ctrl.getWorldPosition(handPos);
+
+        const holsterWorldPos = new THREE.Vector3();
+        holsterPoint.getWorldPosition(holsterWorldPos);
+
+        if (handPos.distanceTo(holsterWorldPos) < 0.45) {
+          katanaState = 'holstered';
+          holdingHand = null;
+          playSound('drop');
+          pulseHaptic(ctrl, 0.5, 50);
+        } else {
+          katanaState = 'dropped';
+          holdingHand = null;
+          const throwVel = handName === 'left' ? handVelL : handVelR;
+          katanaVel.copy(throwVel).multiplyScalar(1.1);
+          katanaAngVel.set((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 6);
+        }
+      }
+    }
+
+    ctrlLeft.addEventListener('selectstart', () => onTriggerDown('left', ctrlLeft));
+    ctrlLeft.addEventListener('selectend', () => onTriggerUp('left', ctrlLeft));
+    ctrlRight.addEventListener('selectstart', () => onTriggerDown('right', ctrlRight));
+    ctrlRight.addEventListener('selectend', () => onTriggerUp('right', ctrlRight));
+    ctrlLeft.addEventListener('connected', e => ctrlLeft.userData.gamepad = e.data.gamepad);
+    ctrlRight.addEventListener('connected', e => ctrlRight.userData.gamepad = e.data.gamepad);
+
+    // --- ТРЕНИРОВОЧНЫЕ МАНЕКЕНЫ ---
+    const dummies = [];
+    function spawnDummy(x, z) {
+      const group = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.5, 8), new THREE.MeshStandardMaterial({ color: 0x332211 }));
+      post.position.y = 0.75;
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.85, 12), new THREE.MeshStandardMaterial({ color: 0xaa3333 }));
+      body.position.y = 1.05;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), new THREE.MeshStandardMaterial({ color: 0xddaa88 }));
+      head.position.y = 1.62;
+      group.add(post, body, head);
+      group.position.set(x, 0, z);
+      group.userData = { tiltVel: new THREE.Vector2(), tilt: new THREE.Vector2(), hitCooldown: 0 };
+      scene.add(group);
+      dummies.push(group);
+    }
+    spawnDummy(-1.5, 0.5);
+    spawnDummy(0, 0.2);
+    spawnDummy(1.5, 0.5);
+
+    const sparks = [];
+    function spawnSparks(pos, color) {
+      for (let i = 0; i < 12; i++) {
+        const p = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.05), new THREE.MeshBasicMaterial({ color }));
+        p.position.copy(pos);
+        p.userData = { vel: new THREE.Vector3((Math.random() - 0.5) * 6, Math.random() * 5, (Math.random() - 0.5) * 6), life: 0.35 };
+        scene.add(p); sparks.push(p);
+      }
+    }
+
+    // --- ДВИЖЕНИЕ ИГРОКА ---
+    let velY = 0, isGrounded = true, walkCycle = 0;
+    function handleMovement(dt) {
+      const gpL = ctrlLeft.userData.gamepad;
+      const gpR = ctrlRight.userData.gamepad;
+      let isMoving = false;
+
+      if (gpL && gpL.axes.length >= 4) {
+        const mx = gpL.axes[2], mz = gpL.axes[3];
+        if (Math.abs(mx) > 0.15 || Math.abs(mz) > 0.15) {
+          isMoving = true;
+          const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
+          const rgt = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+          playerRig.position.addScaledVector(fwd, -mz * 4.2 * dt);
+          playerRig.position.addScaledVector(rgt, mx * 4.2 * dt);
+        }
+      }
+      if (gpR) {
+        if (gpR.axes.length >= 4 && Math.abs(gpR.axes[2]) > 0.3) playerRig.rotation.y -= gpR.axes[2] * 2.2 * dt;
+        if (gpR.buttons && gpR.buttons[4] && gpR.buttons[4].pressed && isGrounded) { velY = 6.5; isGrounded = false; }
+      }
+      if (!isGrounded) {
+        playerRig.position.y += velY * dt; velY -= 16 * dt;
+        if (playerRig.position.y <= baseFloorY) { playerRig.position.y = baseFloorY; velY = 0; isGrounded = true; }
+      }
+      playerRig.position.x = THREE.MathUtils.clamp(playerRig.position.x, -11, 11);
+      playerRig.position.z = THREE.MathUtils.clamp(playerRig.position.z, -11, 11);
+
+      if (isMoving && isGrounded) {
+        walkCycle += dt * 11;
+        leftLeg.rotation.x = Math.sin(walkCycle) * 0.55;
+        rightLeg.rotation.x = -Math.sin(walkCycle) * 0.55;
+      } else {
+        leftLeg.rotation.x *= 0.85;
+        rightLeg.rotation.x *= 0.85;
+      }
+    }
+
+    // --- ОБНОВЛЕНИЕ РУК (2-BONE IK) ---
+    function updateArmIK(arm, ctrl) {
+      const targetPos = new THREE.Vector3();
+      const targetQuat = new THREE.Quaternion();
+      ctrl.getWorldPosition(targetPos);
+      ctrl.getWorldQuaternion(targetQuat);
+
+      arm.handGroup.position.copy(targetPos);
+      arm.handGroup.quaternion.copy(targetQuat);
+
+      const shoulderPos = new THREE.Vector3();
+      arm.shoulderAnchor.getWorldPosition(shoulderPos);
+
+      const mid = shoulderPos.clone().lerp(targetPos, 0.5);
+      const sideDir = new THREE.Vector3(arm.isLeft ? -1 : 1, -0.6, 0.4).applyQuaternion(bodyRoot.quaternion).normalize();
+      const dist = shoulderPos.distanceTo(targetPos);
+      const bendAmount = Math.max(0.05, 0.35 - dist * 0.4);
+      const elbowPos = mid.addScaledVector(sideDir, bendAmount);
+
+      arm.elbowJoint.position.copy(elbowPos);
+
+      arm.upperArmPivot.position.copy(shoulderPos);
+      arm.upperArmPivot.lookAt(elbowPos);
+      arm.upperArmPivot.scale.z = shoulderPos.distanceTo(elbowPos);
+
+      arm.forearmPivot.position.copy(elbowPos);
+      arm.forearmPivot.lookAt(targetPos);
+      arm.forearmPivot.scale.z = elbowPos.distanceTo(targetPos);
+    }
+
+    // --- ГЛАВНЫЙ ЦИКЛ ---
+    const clock = new THREE.Clock();
+    let prevBladeTip = new THREE.Vector3();
+
+    renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      handleMovement(dt);
+
+      const headPos = new THREE.Vector3();
+      const headEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+      camera.getWorldPosition(headPos);
+      headEuler.setFromQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
+
+      bodyRoot.position.copy(headPos);
+      const targetYaw = headEuler.y;
+      bodyRoot.rotation.y += (targetYaw - bodyRoot.rotation.y) * 0.15;
+
+      updateArmIK(leftArm, ctrlLeft);
+      updateArmIK(rightArm, ctrlRight);
+
+      const posL = leftArm.handGroup.position;
+      const posR = rightArm.handGroup.position;
+      handVelL.subVectors(posL, prevHandPosL).divideScalar(dt);
+      handVelR.subVectors(posR, prevHandPosR).divideScalar(dt);
+      prevHandPosL.copy(posL);
+      prevHandPosR.copy(posR);
+
+      const holsterWorldPos = new THREE.Vector3();
+      holsterPoint.getWorldPosition(holsterWorldPos);
+
+      const inHolsterL = posL.distanceTo(holsterWorldPos) < 0.42;
+      if (inHolsterL && !nearHolsterL && katanaState === 'holstered') pulseHaptic(ctrlLeft, 0.35, 40);
+      nearHolsterL = inHolsterL;
+
+      const inHolsterR = posR.distanceTo(holsterWorldPos) < 0.42;
+      if (inHolsterR && !nearHolsterR && katanaState === 'holstered') pulseHaptic(ctrlRight, 0.35, 40);
+      nearHolsterR = inHolsterR;
+
+      // --- ФИЗИКА КАТАНЫ ---
+      if (katanaState === 'holstered') {
+        scabbard.getWorldPosition(katana.position);
+        scabbard.getWorldQuaternion(katana.quaternion);
+        katana.rotateX(Math.PI / 2);
+        katana.translateZ(-0.28);
+      } else if (katanaState === 'held') {
+        const activeCtrl = holdingHand === 'left' ? ctrlLeft : ctrlRight;
+        activeCtrl.getWorldPosition(katana.position);
+        activeCtrl.getWorldQuaternion(katana.quaternion);
+      } else if (katanaState === 'dropped') {
+        katana.position.addScaledVector(katanaVel, dt);
+        katana.rotation.x += katanaAngVel.x * dt;
+        katana.rotation.y += katanaAngVel.y * dt;
+        katana.rotation.z += katanaAngVel.z * dt;
+
+        if (katana.position.y > 0.04) {
+          katanaVel.y -= 14 * dt;
+        } else {
+          if (Math.abs(katanaVel.y) > 1.2) {
+            playSound('drop');
+            katanaVel.y = -katanaVel.y * 0.3;
+          } else {
+            katanaVel.set(0, 0, 0);
+            katanaAngVel.set(0, 0, 0);
+            katana.rotation.x = 0;
+            katana.rotation.z = Math.PI / 2;
+          }
+          katana.position.y = 0.04;
+        }
+      }
+
+      // --- УДАРЫ ПО МАНЕКЕНАМ ---
+      const bladeTip = new THREE.Vector3(0, 0, -0.8);
+      blade.localToWorld(bladeTip);
+      const bladeSpeed = bladeTip.distanceTo(prevBladeTip) / dt;
+      prevBladeTip.copy(bladeTip);
+
+      dummies.forEach(d => {
+        if (d.userData.hitCooldown > 0) d.userData.hitCooldown -= dt;
+        const dummyCenter = d.position.clone().add(new THREE.Vector3(0, 1.15, 0));
+
+        if (d.userData.hitCooldown <= 0) {
+          if (handVelL.length() > 2.2 && posL.distanceTo(dummyCenter) < 0.48) {
+            playSound('punch'); pulseHaptic(ctrlLeft, 0.95, 90);
+            spawnSparks(posL, 0x00ffcc);
+            d.userData.tiltVel.x = (d.position.z - posL.z) * 14;
+            d.userData.tiltVel.y = -(d.position.x - posL.x) * 14;
+            d.userData.hitCooldown = 0.25;
+          } else if (handVelR.length() > 2.2 && posR.distanceTo(dummyCenter) < 0.48) {
+            playSound('punch'); pulseHaptic(ctrlRight, 0.95, 90);
+            spawnSparks(posR, 0x00ffcc);
+            d.userData.tiltVel.x = (d.position.z - posR.z) * 14;
+            d.userData.tiltVel.y = -(d.position.x - posR.x) * 14;
+            d.userData.hitCooldown = 0.25;
+          } else if ((bladeSpeed > 2.6 || katanaVel.length() > 2.5) && bladeTip.distanceTo(dummyCenter) < 0.65) {
+            playSound('slash');
+            if (katanaState === 'held') pulseHaptic(holdingHand === 'left' ? ctrlLeft : ctrlRight, 1.0, 110);
+            spawnSparks(bladeTip, 0x00ffff);
+            d.userData.tiltVel.x = (d.position.z - bladeTip.z) * 18;
+            d.userData.tiltVel.y = -(d.position.x - bladeTip.x) * 18;
+            d.userData.hitCooldown = 0.25;
+          }
+        }
+
+        d.userData.tilt.addScaledVector(d.userData.tiltVel, dt);
+        d.userData.tiltVel.addScaledVector(d.userData.tilt, -45 * dt);
+        d.userData.tiltVel.multiplyScalar(0.88);
+        d.rotation.x = d.userData.tilt.x;
+        d.rotation.z = d.userData.tilt.y;
+      });
+
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.position.addScaledVector(s.userData.vel, dt);
+        s.userData.vel.y -= 14 * dt;
+        s.userData.life -= dt;
+        if (s.userData.life <= 0) { scene.remove(s); sparks.splice(i, 1); }
+      }
+
+      renderer.render(scene, camera);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
