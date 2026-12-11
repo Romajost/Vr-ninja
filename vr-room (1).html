@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Meta Quest VR Room + Mirror</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0d1117;
+      color: #fff;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    #hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      z-index: 10;
+      background: rgba(15, 20, 28, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      padding: 12px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.5;
+      pointer-events: none;
+    }
+    #hud b { color: #58a6ff; }
+    #pc-crosshair {
+      position: fixed;
+      top: 50%; left: 50%;
+      width: 6px; height: 6px;
+      background: rgba(255,255,255,0.7);
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 5;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud">
+    <b>META QUEST VR:</b> Жми <b>ENTER VR</b> внизу экрана<br>
+    • <b>Левый стик:</b> Ходьба &nbsp;|&nbsp; <b>Правый стик:</b> Поворот<br>
+    • <b>Курки (Триггеры):</b> Сжать пальцы в кулак<br>
+    • <b>Зеркало:</b> На правой стене (видно тело, голову и руки)<br>
+    <b>ПК ТЕСТ:</b> Клик по экрану • <b>WASD</b> • <b>ЛКМ/ПКМ</b> — сжать кулаки
+  </div>
+  <div id="pc-crosshair"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { VRButton } from 'three/addons/webxr/VRButton.js';
+    import { Reflector } from 'three/addons/objects/Reflector.js';
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x11161d);
+    scene.fog = new THREE.FogExp2(0x11161d, 0.03);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 100);
+    camera.position.set(0, 1.65, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+
+    const hemiLight = new THREE.HemisphereLight(0xddeeff, 0x222831, 0.9);
+    scene.add(hemiLight);
+
+    const mainLight = new THREE.PointLight(0xfff4e0, 32, 24);
+    mainLight.position.set(0, 4.2, 0);
+    mainLight.castShadow = true;
+    mainLight.shadow.mapSize.set(1024, 1024);
+    mainLight.shadow.bias = -0.001;
+    scene.add(mainLight);
+
+    const mirrorLight = new THREE.PointLight(0xdbeafe, 16, 10);
+    mirrorLight.position.set(4.2, 2.6, 0);
+    scene.add(mirrorLight);
+
+    function createGridTexture(bg, line, subline, size = 512) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.strokeStyle = subline;
+      ctx.lineWidth = 2;
+      const step = size / 8;
+      for (let i = 0; i <= size; i += step) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, size); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(size, i); ctx.stroke();
+      }
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 4;
+      ctx.strokeRect(0, 0, size, size);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    const floorTex = createGridTexture('#1e242b', '#38424d', '#283038');
+    floorTex.repeat.set(10, 10);
+
+    const wallTex = createGridTexture('#262d36', '#181d24', '#2f3842');
+    wallTex.repeat.set(6, 3);
+
+    const roomGroup = new THREE.Group();
+    scene.add(roomGroup);
+
+    const ROOM_SIZE = 12;
+    const ROOM_HEIGHT = 4.6;
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(ROOM_SIZE, ROOM_SIZE),
+      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.65, metalness: 0.2 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    roomGroup.add(floor);
+
+    const ceiling = new THREE.Mesh(
+      new THREE.PlaneGeometry(ROOM_SIZE, ROOM_SIZE),
+      new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.9 })
+    );
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.y = ROOM_HEIGHT;
+    roomGroup.add(ceiling);
+
+    const lampGeo = new THREE.BoxGeometry(2.2, 0.12, 0.45);
+    const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff8eb });
+    [[-2.5, -2.5], [2.5, -2.5], [-2.5, 2.5], [2.5, 2.5]].forEach(([x, z]) => {
+      const lamp = new THREE.Mesh(lampGeo, lampMat);
+      lamp.position.set(x, ROOM_HEIGHT - 0.06, z);
+      roomGroup.add(lamp);
+    });
+
+    const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.75 });
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x171b21, roughness: 0.5, metalness: 0.4 });
+
+    const wallsData = [
+      { pos: [0, ROOM_HEIGHT / 2, -ROOM_SIZE / 2], rot: [0, 0, 0] },
+      { pos: [0, ROOM_HEIGHT / 2, ROOM_SIZE / 2], rot: [0, Math.PI, 0] },
+      { pos: [-ROOM_SIZE / 2, ROOM_HEIGHT / 2, 0], rot: [0, Math.PI / 2, 0] },
+      { pos: [ROOM_SIZE / 2, ROOM_HEIGHT / 2, 0], rot: [0, -Math.PI / 2, 0] }
+    ];
+    wallsData.forEach(w => {
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_SIZE, ROOM_HEIGHT), wallMat);
+      wall.position.set(...w.pos);
+      wall.rotation.set(...w.rot);
+      wall.receiveShadow = true;
+      roomGroup.add(wall);
+    });
+
+    for (let x = -ROOM_SIZE / 2; x <= ROOM_SIZE / 2; x += 4) {
+      for (let z = -ROOM_SIZE / 2; z <= ROOM_SIZE / 2; z += 4) {
+        if (Math.abs(x) === ROOM_SIZE / 2 || Math.abs(z) === ROOM_SIZE / 2) {
+          const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.35, ROOM_HEIGHT, 0.35), pillarMat);
+          pillar.position.set(x, ROOM_HEIGHT / 2, z);
+          pillar.castShadow = true;
+          pillar.receiveShadow = true;
+          roomGroup.add(pillar);
+        }
+      }
+    }
+
+    const mirrorWidth = 3.4;
+    const mirrorHeight = 2.4;
+    const mirrorGeo = new THREE.PlaneGeometry(mirrorWidth, mirrorHeight);
+    const wallMirror = new Reflector(mirrorGeo, {
+      clipBias: 0.003,
+      textureWidth: 1024,
+      textureHeight: 1024,
+      color: 0xcbd5e1
+    });
+    wallMirror.position.set(ROOM_SIZE / 2 - 0.06, 1.35, 0);
+    wallMirror.rotation.y = -Math.PI / 2;
+    roomGroup.add(wallMirror);
+
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.8, roughness: 0.25 });
+    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.10, mirrorWidth + 0.20), frameMat);
+    frameTop.position.set(ROOM_SIZE / 2 - 0.05, 1.35 + mirrorHeight / 2 + 0.05, 0);
+    roomGroup.add(frameTop);
+
+    const frameBottom = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.10, mirrorWidth + 0.20), frameMat);
+    frameBottom.position.set(ROOM_SIZE / 2 - 0.05, 1.35 - mirrorHeight / 2 - 0.05, 0);
+    roomGroup.add(frameBottom);
+
+    const frameLeft = new THREE.Mesh(new THREE.BoxGeometry(0.12, mirrorHeight, 0.10), frameMat);
+    frameLeft.position.set(ROOM_SIZE / 2 - 0.05, 1.35, -mirrorWidth / 2 - 0.05);
+    roomGroup.add(frameLeft);
+
+    const frameRight = new THREE.Mesh(new THREE.BoxGeometry(0.12, mirrorHeight, 0.10), frameMat);
+    frameRight.position.set(ROOM_SIZE / 2 - 0.05, 1.35, mirrorWidth / 2 + 0.05);
+    roomGroup.add(frameRight);
+
+    const mirrorLed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.03, mirrorWidth),
+      new THREE.MeshBasicMaterial({ color: 0x93c5fd })
+    );
+    mirrorLed.position.set(ROOM_SIZE / 2 - 0.10, 1.35 + mirrorHeight / 2 - 0.02, 0);
+    roomGroup.add(mirrorLed);
+
+    const tableGroup = new THREE.Group();
+    tableGroup.position.set(0, 0, -3.2);
+    const tableTop = new THREE.Mesh(
+      new THREE.BoxGeometry(2.4, 0.1, 1.0),
+      new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.6 })
+    );
+    tableTop.position.y = 0.85;
+    tableTop.castShadow = true;
+    tableTop.receiveShadow = true;
+    tableGroup.add(tableTop);
+
+    const legGeo = new THREE.BoxGeometry(0.1, 0.85, 0.1);
+    const legMat = new THREE.MeshStandardMaterial({ color: 0x22262c, metalness: 0.7, roughness: 0.3 });
+    [[-1.1, -0.4], [1.1, -0.4], [-1.1, 0.4], [1.1, 0.4]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(legGeo, legMat);
+      leg.position.set(lx, 0.425, lz);
+      leg.castShadow = true;
+      tableGroup.add(leg);
+    });
+
+    const prop1 = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.22, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.3 })
+    );
+    prop1.position.set(-0.5, 1.01, 0);
+    prop1.castShadow = true;
+    tableGroup.add(prop1);
+
+    const prop2 = new THREE.Mesh(
+      new THREE.SphereGeometry(0.13, 24, 24),
+      new THREE.MeshStandardMaterial({ color: 0x3b82f6, metalness: 0.6, roughness: 0.2 })
+    );
+    prop2.position.set(0.3, 1.03, 0.1);
+    prop2.castShadow = true;
+    tableGroup.add(prop2);
+
+    roomGroup.add(tableGroup);
+
+    const barrelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.95, 20);
+    const barrelMat = new THREE.MeshStandardMaterial({ color: 0x2b5876, metalness: 0.5, roughness: 0.4 });
+    [[-4.5, -4.2], [-3.7, -4.5], [4.3, -3.8]].forEach(([bx, bz]) => {
+      const barrel = new THREE.Mesh(barrelGeo, barrelMat);
+      barrel.position.set(bx, 0.475, bz);
+      barrel.castShadow = true;
+      barrel.receiveShadow = true;
+      roomGroup.add(barrel);
+    });
+
+    const playerRig = new THREE.Group();
+    scene.add(playerRig);
+    playerRig.add(camera);
+
+    const matJacket = new THREE.MeshStandardMaterial({ color: 0x2c3540, roughness: 0.8 });
+    const matShirt = new THREE.MeshStandardMaterial({ color: 0x1a1f26, roughness: 0.9 });
+    const matPants = new THREE.MeshStandardMaterial({ color: 0x1f242b, roughness: 0.85 });
+    const matBelt = new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.4, metalness: 0.5 });
+    const matGlove = new THREE.MeshStandardMaterial({ color: 0x23272e, roughness: 0.6 });
+    const matSkin = new THREE.MeshStandardMaterial({ color: 0xdba888, roughness: 0.65 });
+    const matShoe = new THREE.MeshStandardMaterial({ color: 0x14171c, roughness: 0.5 });
+    const matShoeSole = new THREE.MeshStandardMaterial({ color: 0xd9dde2, roughness: 0.7 });
+
+    const bodyRoot = new THREE.Group();
+    scene.add(bodyRoot);
+
+    const torsoGroup = new THREE.Group();
+    bodyRoot.add(torsoGroup);
+
+    const mirrorHead = new THREE.Group();
+    mirrorHead.position.set(0, 0.02, 0.06);
+    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 16), matSkin);
+    headMesh.scale.set(0.92, 1.08, 1.0);
+    mirrorHead.add(headMesh);
+
+    const visorMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.17, 0.075, 0.09),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.3 })
+    );
+    visorMesh.position.set(0, 0.01, -0.095);
+    mirrorHead.add(visorMesh);
+
+    const visorGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(0.15, 0.055, 0.01),
+      new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0284c7, emissiveIntensity: 0.5, roughness: 0.1 })
+    );
+    visorGlass.position.set(0, 0.01, -0.141);
+    mirrorHead.add(visorGlass);
+    torsoGroup.add(mirrorHead);
+
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.10, 12), matSkin);
+    neck.position.set(0, -0.08, 0.04);
+    torsoGroup.add(neck);
+
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.34, 0.20), matJacket);
+    chest.position.set(0, -0.24, 0.03);
+    chest.castShadow = true;
+    torsoGroup.add(chest);
+
+    const abdomen = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.24, 0.18), matShirt);
+    abdomen.position.set(0, -0.50, 0.03);
+    abdomen.castShadow = true;
+    torsoGroup.add(abdomen);
+
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.06, 0.20), matBelt);
+    belt.position.set(0, -0.62, 0.03);
+    torsoGroup.add(belt);
+
+    const buckle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.07, 0.05, 0.02),
+      new THREE.MeshStandardMaterial({ color: 0x9aa5b4, metalness: 0.8, roughness: 0.2 })
+    );
+    buckle.position.set(0, -0.62, -0.075);
+    torsoGroup.add(buckle);
+
+    const leftShoulderSocket = new THREE.Object3D();
+    leftShoulderSocket.position.set(-0.22, -0.16, 0.03);
+    torsoGroup.add(leftShoulderSocket);
+
+    const rightShoulderSocket = new THREE.Object3D();
+    rightShoulderSocket.position.set(0.22, -0.16, 0.03);
+    torsoGroup.add(rightShoulderSocket);
+
+    function createLeg(isLeft) {
+      const hip = new THREE.Group();
+      hip.position.set(isLeft ? -0.10 : 0.10, -0.65, 0.03);
+
+      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.30, 8, 12), matPants);
+      thigh.position.y = -0.18;
+      thigh.castShadow = true;
+      hip.add(thigh);
+
+      const knee = new THREE.Group();
+      knee.position.y = -0.38;
+      hip.add(knee);
+
+      const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.30, 8, 12), matPants);
+      shin.position.y = -0.18;
+      shin.castShadow = true;
+      knee.add(shin);
+
+      const foot = new THREE.Group();
+      foot.position.y = -0.38;
+      knee.add(foot);
+
+      const shoeUpper = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.07, 0.23), matShoe);
+      shoeUpper.position.set(0, 0.035, -0.04);
+      shoeUpper.castShadow = true;
+      foot.add(shoeUpper);
+
+      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.106, 0.025, 0.24), matShoeSole);
+      sole.position.set(0, 0.012, -0.04);
+      foot.add(sole);
+
+      return { hip, knee, foot };
+    }
+
+    const leftLeg = createLeg(true);
+    const rightLeg = createLeg(false);
+    torsoGroup.add(leftLeg.hip);
+    torsoGroup.add(rightLeg.hip);
+
+    function createDetailedHand(isLeft) {
+      const handRoot = new THREE.Group();
+      const side = isLeft ? 1 : -1;
+
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.042, 0.06, 12), matGlove);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.position.z = 0.045;
+      handRoot.add(cuff);
+
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.026, 0.092), matGlove);
+      palm.position.set(0, 0, -0.025);
+      palm.castShadow = true;
+      handRoot.add(palm);
+
+      const knuckles = new THREE.Mesh(
+        new THREE.BoxGeometry(0.084, 0.012, 0.022),
+        new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.3, metalness: 0.6 })
+      );
+      knuckles.position.set(0, 0.012, -0.062);
+      handRoot.add(knuckles);
+
+      const fingers = [];
+
+      const fingerSpecs = [
+        { name: 'index',  x:  0.031 * side, len: 0.068, rad: 0.0085, z: -0.070 },
+        { name: 'middle', x:  0.010 * side, len: 0.076, rad: 0.0090, z: -0.072 },
+        { name: 'ring',   x: -0.011 * side, len: 0.070, rad: 0.0085, z: -0.070 },
+        { name: 'pinky',  x: -0.031 * side, len: 0.055, rad: 0.0075, z: -0.065 }
+      ];
+
+      fingerSpecs.forEach(spec => {
+        const baseJoint = new THREE.Group();
+        baseJoint.position.set(spec.x, 0.002, spec.z);
+        handRoot.add(baseJoint);
+
+        const l1 = spec.len * 0.45;
+        const p1 = new THREE.Mesh(new THREE.CapsuleGeometry(spec.rad, l1 - spec.rad, 6, 8), matGlove);
+        p1.rotation.x = Math.PI / 2;
+        p1.position.z = -l1 / 2;
+        p1.castShadow = true;
+        baseJoint.add(p1);
+
+        const midJoint = new THREE.Group();
+        midJoint.position.z = -l1;
+        baseJoint.add(midJoint);
+
+        const l2 = spec.len * 0.32;
+        const p2 = new THREE.Mesh(new THREE.CapsuleGeometry(spec.rad * 0.92, l2 - spec.rad, 6, 8), matGlove);
+        p2.rotation.x = Math.PI / 2;
+        p2.position.z = -l2 / 2;
+        midJoint.add(p2);
+
+        const tipJoint = new THREE.Group();
+        tipJoint.position.z = -l2;
+        midJoint.add(tipJoint);
+
+        const l3 = spec.len * 0.23;
+        const p3 = new THREE.Mesh(new THREE.CapsuleGeometry(spec.rad * 0.85, l3 - spec.rad * 0.5, 6, 8), matSkin);
+        p3.rotation.x = Math.PI / 2;
+        p3.position.z = -l3 / 2;
+        tipJoint.add(p3);
+
+        fingers.push({ type: 'finger', baseJoint, midJoint, tipJoint });
+      });
+
+      const thumbBase = new THREE.Group();
+      thumbBase.position.set(0.044 * side, -0.005, -0.018);
+      thumbBase.rotation.y = -0.55 * side;
+      thumbBase.rotation.z = -0.35 * side;
+      handRoot.add(thumbBase);
+
+      const t1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.010, 0.026, 6, 8), matGlove);
+      t1.rotation.x = Math.PI / 2;
+      t1.position.z = -0.016;
+      thumbBase.add(t1);
+
+      const thumbMid = new THREE.Group();
+      thumbMid.position.z = -0.032;
+      thumbBase.add(thumbMid);
+
+      const t2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.022, 6, 8), matSkin);
+      t2.rotation.x = Math.PI / 2;
+      t2.position.z = -0.013;
+      thumbMid.add(t2);
+
+      fingers.push({ type: 'thumb', baseJoint: thumbBase, midJoint: thumbMid, side });
+
+      return { handRoot, fingers };
+    }
+
+    function updateHandCurl(handObj, curl) {
+      const c = THREE.MathUtils.clamp(curl, 0, 1);
+      handObj.fingers.forEach(f => {
+        if (f.type === 'finger') {
+          f.baseJoint.rotation.x = -c * 1.35;
+          f.midJoint.rotation.x  = -c * 1.45;
+          f.tipJoint.rotation.x  = -c * 1.05;
+        } else {
+          f.baseJoint.rotation.x = -c * 0.75;
+          f.baseJoint.rotation.y = (-0.55 - c * 0.45) * f.side;
+          f.midJoint.rotation.x  = -c * 0.95;
+        }
+      });
+    }
+
+    function createArmLimb() {
+      const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.24, 8, 12), matJacket);
+      upperArm.castShadow = true;
+      scene.add(upperArm);
+
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.040, 0.22, 8, 12), matShirt);
+      forearm.castShadow = true;
+      scene.add(forearm);
+
+      return { upperArm, forearm };
+    }
+
+    const leftArmLimb = createArmLimb();
+    const rightArmLimb = createArmLimb();
+
+    const _vDir = new THREE.Vector3();
+    const _vMid = new THREE.Vector3();
+    const _vElbow = new THREE.Vector3();
+    const _vUp = new THREE.Vector3(0, 1, 0);
+
+    function solveTwoBoneArm(shoulderPos, handPos, isLeft, armLimb, bodyForward) {
+      const L1 = 0.28;
+      const L2 = 0.26;
+
+      _vDir.subVectors(handPos, shoulderPos);
+      const dist = THREE.MathUtils.clamp(_vDir.length(), 0.12, L1 + L2 - 0.01);
+      _vDir.normalize();
+
+      const cosAngle = THREE.MathUtils.clamp((L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist), -1, 1);
+      const bendDist = Math.sqrt(Math.max(0, L1 * L1 - Math.pow(dist * cosAngle, 2)));
+      const alongDist = dist * cosAngle;
+
+      const sideVec = new THREE.Vector3().crossVectors(bodyForward, _vUp).normalize();
+      if (isLeft) sideVec.negate();
+      const elbowHint = new THREE.Vector3(0, -1, 0).addScaledVector(sideVec, 0.55).normalize();
+
+      const bendDir = elbowHint.clone().addScaledVector(_vDir, -elbowHint.dot(_vDir)).normalize();
+
+      _vElbow.copy(shoulderPos).addScaledVector(_vDir, alongDist).addScaledVector(bendDir, bendDist);
+
+      _vMid.addVectors(shoulderPos, _vElbow).multiplyScalar(0.5);
+      armLimb.upperArm.position.copy(_vMid);
+      armLimb.upperArm.quaternion.setFromUnitVectors(_vUp, _vElbow.clone().sub(shoulderPos).normalize());
+
+      _vMid.addVectors(_vElbow, handPos).multiplyScalar(0.5);
+      armLimb.forearm.position.copy(_vMid);
+      armLimb.forearm.quaternion.setFromUnitVectors(_vUp, handPos.clone().sub(_vElbow).normalize());
+    }
+
+    const controller0 = renderer.xr.getController(0);
+    const controller1 = renderer.xr.getController(1);
+    playerRig.add(controller0);
+    playerRig.add(controller1);
+
+    const leftHandObj = createDetailedHand(true);
+    const rightHandObj = createDetailedHand(false);
+
+    let leftCtrl = controller0;
+    let rightCtrl = controller1;
+    leftCtrl.add(leftHandObj.handRoot);
+    rightCtrl.add(rightHandObj.handRoot);
+
+    const inputState = {
+      leftTrigger: 0,
+      rightTrigger: 0,
+      moveX: 0,
+      moveY: 0,
+      turnX: 0
+    };
+
+    function onControllerConnected(event) {
+      const data = event.data;
+      this.userData.inputSource = data;
+      if (data && data.handedness === 'left') {
+        leftCtrl = this;
+        leftCtrl.add(leftHandObj.handRoot);
+      } else if (data && data.handedness === 'right') {
+        rightCtrl = this;
+        rightCtrl.add(rightHandObj.handRoot);
+      }
+    }
+    controller0.addEventListener('connected', onControllerConnected);
+    controller1.addEventListener('connected', onControllerConnected);
+
+    const keys = {};
+    let pcYaw = 0, pcPitch = 0;
+    let isPointerLocked = false;
+
+    window.addEventListener('keydown', e => { keys[e.code] = true; });
+    window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+    renderer.domElement.addEventListener('click', () => {
+      if (!renderer.xr.isPresenting) {
+        renderer.domElement.requestPointerLock();
+      }
+    });
+
+    document.addEventListener('pointerlockchange', () => {
+      isPointerLocked = document.pointerLockElement === renderer.domElement;
+    });
+
+    window.addEventListener('mousemove', e => {
+      if (isPointerLocked && !renderer.xr.isPresenting) {
+        pcYaw -= e.movementX * 0.0022;
+        pcPitch = THREE.MathUtils.clamp(pcPitch - e.movementY * 0.0022, -1.45, 1.45);
+      }
+    });
+
+    window.addEventListener('mousedown', e => {
+      if (!renderer.xr.isPresenting) {
+        if (e.button === 0) inputState.leftTrigger = 1;
+        if (e.button === 2) inputState.rightTrigger = 1;
+      }
+    });
+    window.addEventListener('mouseup', e => {
+      if (!renderer.xr.isPresenting) {
+        if (e.button === 0) inputState.leftTrigger = 0;
+        if (e.button === 2) inputState.rightTrigger = 0;
+      }
+    });
+    window.addEventListener('contextmenu', e => e.preventDefault());
+
+    const clock = new THREE.Clock();
+    let walkCycle = 0;
+
+    const _headWorldPos = new THREE.Vector3();
+    const _headWorldQuat = new THREE.Quaternion();
+    const _headEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    const _forward = new THREE.Vector3();
+    const _right = new THREE.Vector3();
+    const _leftShoulderPos = new THREE.Vector3();
+    const _rightShoulderPos = new THREE.Vector3();
+    const _leftHandPos = new THREE.Vector3();
+    const _rightHandPos = new THREE.Vector3();
+
+    renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const isVR = renderer.xr.isPresenting;
+
+      inputState.moveX = 0;
+      inputState.moveY = 0;
+      inputState.turnX = 0;
+
+      if (isVR) {
+        const session = renderer.xr.getSession();
+        if (session) {
+          for (const source of session.inputSources) {
+            if (!source.gamepad) continue;
+            const gp = source.gamepad;
+
+            const triggerVal = gp.buttons && gp.buttons[0] ? gp.buttons[0].value : 0;
+            const axX = gp.axes.length >= 4 ? gp.axes[2] : (gp.axes[0] || 0);
+            const axY = gp.axes.length >= 4 ? gp.axes[3] : (gp.axes[1] || 0);
+
+            if (source.handedness === 'left') {
+              inputState.leftTrigger = triggerVal;
+              if (Math.abs(axX) > 0.15) inputState.moveX = axX;
+              if (Math.abs(axY) > 0.15) inputState.moveY = axY;
+            } else if (source.handedness === 'right') {
+              inputState.rightTrigger = triggerVal;
+              if (Math.abs(axX) > 0.15) inputState.turnX = axX;
+            }
+          }
+        }
+      } else {
+        if (keys['KeyW']) inputState.moveY = -1;
+        if (keys['KeyS']) inputState.moveY = 1;
+        if (keys['KeyA']) inputState.moveX = -1;
+        if (keys['KeyD']) inputState.moveX = 1;
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = pcYaw;
+        camera.rotation.x = pcPitch;
+      }
+
+      if (isVR && Math.abs(inputState.turnX) > 0.2) {
+        playerRig.rotation.y -= inputState.turnX * 2.1 * dt;
+      }
+
+      camera.getWorldPosition(_headWorldPos);
+      camera.getWorldQuaternion(_headWorldQuat);
+      _headEuler.setFromQuaternion(_headWorldQuat, 'YXZ');
+
+      _forward.set(-Math.sin(_headEuler.y), 0, -Math.cos(_headEuler.y)).normalize();
+      _right.set(Math.cos(_headEuler.y), 0, -Math.sin(_headEuler.y)).normalize();
+
+      const moveSpeed = 2.4;
+      const moveVec = new THREE.Vector3();
+      moveVec.addScaledVector(_forward, -inputState.moveY);
+      moveVec.addScaledVector(_right, inputState.moveX);
+
+      const isMoving = moveVec.lengthSq() > 0.001;
+      if (isMoving) {
+        moveVec.normalize().multiplyScalar(moveSpeed * dt);
+        playerRig.position.add(moveVec);
+
+        const limit = ROOM_SIZE / 2 - 0.55;
+        playerRig.position.x = THREE.MathUtils.clamp(playerRig.position.x, -limit, limit);
+        playerRig.position.z = THREE.MathUtils.clamp(playerRig.position.z, -limit, limit);
+      }
+
+      camera.getWorldPosition(_headWorldPos);
+
+      bodyRoot.position.set(_headWorldPos.x, _headWorldPos.y, _headWorldPos.z);
+
+      let targetBodyYaw = _headEuler.y;
+      let diff = targetBodyYaw - bodyRoot.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      bodyRoot.rotation.y += diff * Math.min(1, dt * 8);
+
+      mirrorHead.rotation.x = _headEuler.x * 0.7;
+
+      const currentHeight = Math.max(1.0, _headWorldPos.y);
+      const legScale = currentHeight / 1.65;
+      torsoGroup.scale.set(1, legScale, 1);
+
+      if (isMoving) {
+        walkCycle += dt * 9.5;
+        const swing = Math.sin(walkCycle) * 0.45;
+        const kneeBendL = Math.max(0, Math.sin(walkCycle + 0.5)) * 0.65;
+        const kneeBendR = Math.max(0, Math.sin(walkCycle + Math.PI + 0.5)) * 0.65;
+
+        leftLeg.hip.rotation.x = swing;
+        leftLeg.knee.rotation.x = -kneeBendL;
+
+        rightLeg.hip.rotation.x = -swing;
+        rightLeg.knee.rotation.x = -kneeBendR;
+
+        torsoGroup.position.y = Math.abs(Math.cos(walkCycle)) * 0.015;
+      } else {
+        walkCycle = 0;
+        leftLeg.hip.rotation.x = THREE.MathUtils.lerp(leftLeg.hip.rotation.x, 0, dt * 10);
+        leftLeg.knee.rotation.x = THREE.MathUtils.lerp(leftLeg.knee.rotation.x, 0, dt * 10);
+        rightLeg.hip.rotation.x = THREE.MathUtils.lerp(rightLeg.hip.rotation.x, 0, dt * 10);
+        rightLeg.knee.rotation.x = THREE.MathUtils.lerp(rightLeg.knee.rotation.x, 0, dt * 10);
+        torsoGroup.position.y = THREE.MathUtils.lerp(torsoGroup.position.y, 0, dt * 10);
+      }
+
+      if (!isVR) {
+        const lTarget = _headWorldPos.clone()
+          .addScaledVector(_forward, 0.42)
+          .addScaledVector(_right, -0.22)
+          .add(new THREE.Vector3(0, -0.22 + Math.sin(walkCycle) * 0.015, 0));
+        const rTarget = _headWorldPos.clone()
+          .addScaledVector(_forward, 0.42)
+          .addScaledVector(_right, 0.22)
+          .add(new THREE.Vector3(0, -0.22 - Math.sin(walkCycle) * 0.015, 0));
+
+        leftCtrl.position.copy(lTarget);
+        leftCtrl.quaternion.copy(_headWorldQuat);
+
+        rightCtrl.position.copy(rTarget);
+        rightCtrl.quaternion.copy(_headWorldQuat);
+      }
+
+      updateHandCurl(leftHandObj, inputState.leftTrigger);
+      updateHandCurl(rightHandObj, inputState.rightTrigger);
+
+      bodyRoot.updateMatrixWorld(true);
+      leftShoulderSocket.getWorldPosition(_leftShoulderPos);
+      rightShoulderSocket.getWorldPosition(_rightShoulderPos);
+      leftHandObj.handRoot.getWorldPosition(_leftHandPos);
+      rightHandObj.handRoot.getWorldPosition(_rightHandPos);
+
+      solveTwoBoneArm(_leftShoulderPos, _leftHandPos, true, leftArmLimb, _forward);
+      solveTwoBoneArm(_rightShoulderPos, _rightHandPos, false, rightArmLimb, _forward);
+
+      renderer.render(scene, camera);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
