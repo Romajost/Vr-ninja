@@ -1,0 +1,1074 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Meta Quest VR Room v2 - Physics & Human Body</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0d1117;
+      color: #fff;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    #hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      z-index: 10;
+      background: rgba(15, 20, 28, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      padding: 12px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.5;
+      pointer-events: none;
+    }
+    #hud b { color: #58a6ff; }
+    #pc-crosshair {
+      position: fixed;
+      top: 50%; left: 50%;
+      width: 6px; height: 6px;
+      background: rgba(255,255,255,0.7);
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 5;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud">
+    <b>META QUEST VR v2:</b> Жми <b>ENTER VR</b> внизу<br>
+    • <b>Левый стик:</b> Ходьба &nbsp;|&nbsp; <b>Правый стик:</b> Поворот<br>
+    • <b>Боковая кнопка (Grip) или Курок:</b> Взять предмет / сжать кулак<br>
+    • <b>Кнопка A (на правом контроллере):</b> Вернуть предметы на стол<br>
+    <b>ПК ТЕСТ:</b> Клик • <b>WASD</b> • <b>ЛКМ/ПКМ</b> — хват / кулак • <b>R</b> — сброс предметов
+  </div>
+  <div id="pc-crosshair"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { VRButton } from 'three/addons/webxr/VRButton.js';
+    import { Reflector } from 'three/addons/objects/Reflector.js';
+
+    // --- 1. СЦЕНА И СВЕТ ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x11161d);
+    scene.fog = new THREE.FogExp2(0x11161d, 0.025);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 100);
+    camera.position.set(0, 1.65, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+
+    const hemiLight = new THREE.HemisphereLight(0xddeeff, 0x222831, 0.95);
+    scene.add(hemiLight);
+
+    const mainLight = new THREE.PointLight(0xfff4e0, 34, 24);
+    mainLight.position.set(0, 4.2, 0);
+    mainLight.castShadow = true;
+    mainLight.shadow.mapSize.set(1024, 1024);
+    mainLight.shadow.bias = -0.001;
+    scene.add(mainLight);
+
+    const mirrorLight = new THREE.PointLight(0xdbeafe, 18, 12);
+    mirrorLight.position.set(4.0, 2.5, 0);
+    scene.add(mirrorLight);
+
+    // --- 2. ТЕКСТУРЫ ---
+    function createGridTexture(bg, line, subline, size = 512) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.strokeStyle = subline;
+      ctx.lineWidth = 2;
+      const step = size / 8;
+      for (let i = 0; i <= size; i += step) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, size); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(size, i); ctx.stroke();
+      }
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 4;
+      ctx.strokeRect(0, 0, size, size);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    const floorTex = createGridTexture('#1e242b', '#38424d', '#283038');
+    floorTex.repeat.set(10, 10);
+
+    const wallTex = createGridTexture('#262d36', '#181d24', '#2f3842');
+    wallTex.repeat.set(6, 3);
+
+    // --- 3. КОМНАТА И КОЛЛАЙДЕРЫ ---
+    const roomGroup = new THREE.Group();
+    scene.add(roomGroup);
+
+    const ROOM_SIZE = 12;
+    const ROOM_HEIGHT = 4.6;
+
+    // Список препятствий (коробки AABB) для коллизии игрока и предметов
+    const staticColliders = [];
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(ROOM_SIZE, ROOM_SIZE),
+      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.65, metalness: 0.2 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    roomGroup.add(floor);
+
+    const ceiling = new THREE.Mesh(
+      new THREE.PlaneGeometry(ROOM_SIZE, ROOM_SIZE),
+      new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.9 })
+    );
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.y = ROOM_HEIGHT;
+    roomGroup.add(ceiling);
+
+    const lampGeo = new THREE.BoxGeometry(2.2, 0.12, 0.45);
+    const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff8eb });
+    [[-2.5, -2.5], [2.5, -2.5], [-2.5, 2.5], [2.5, 2.5]].forEach(([x, z]) => {
+      const lamp = new THREE.Mesh(lampGeo, lampMat);
+      lamp.position.set(x, ROOM_HEIGHT - 0.06, z);
+      roomGroup.add(lamp);
+    });
+
+    const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.75 });
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x171b21, roughness: 0.5, metalness: 0.4 });
+
+    [
+      { pos: [0, ROOM_HEIGHT / 2, -ROOM_SIZE / 2], rot: [0, 0, 0] },
+      { pos: [0, ROOM_HEIGHT / 2, ROOM_SIZE / 2], rot: [0, Math.PI, 0] },
+      { pos: [-ROOM_SIZE / 2, ROOM_HEIGHT / 2, 0], rot: [0, Math.PI / 2, 0] },
+      { pos: [ROOM_SIZE / 2, ROOM_HEIGHT / 2, 0], rot: [0, -Math.PI / 2, 0] }
+    ].forEach(w => {
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_SIZE, ROOM_HEIGHT), wallMat);
+      wall.position.set(...w.pos);
+      wall.rotation.set(...w.rot);
+      wall.receiveShadow = true;
+      roomGroup.add(wall);
+    });
+
+    for (let x = -ROOM_SIZE / 2; x <= ROOM_SIZE / 2; x += 4) {
+      for (let z = -ROOM_SIZE / 2; z <= ROOM_SIZE / 2; z += 4) {
+        if (Math.abs(x) === ROOM_SIZE / 2 || Math.abs(z) === ROOM_SIZE / 2) {
+          const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.35, ROOM_HEIGHT, 0.35), pillarMat);
+          pillar.position.set(x, ROOM_HEIGHT / 2, z);
+          pillar.castShadow = true;
+          pillar.receiveShadow = true;
+          roomGroup.add(pillar);
+        }
+      }
+    }
+
+    // Работающее зеркало на правой стене
+    const mirrorWidth = 3.6;
+    const mirrorHeight = 2.5;
+    const wallMirror = new Reflector(new THREE.PlaneGeometry(mirrorWidth, mirrorHeight), {
+      clipBias: 0.003,
+      textureWidth: 1024,
+      textureHeight: 1024,
+      color: 0xd1d5db
+    });
+    wallMirror.position.set(ROOM_SIZE / 2 - 0.06, 1.35, 0);
+    wallMirror.rotation.y = -Math.PI / 2;
+    roomGroup.add(wallMirror);
+
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.8, roughness: 0.25 });
+    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.10, mirrorWidth + 0.20), frameMat);
+    frameTop.position.set(ROOM_SIZE / 2 - 0.05, 1.35 + mirrorHeight / 2 + 0.05, 0);
+    roomGroup.add(frameTop);
+
+    const frameBottom = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.10, mirrorWidth + 0.20), frameMat);
+    frameBottom.position.set(ROOM_SIZE / 2 - 0.05, 1.35 - mirrorHeight / 2 - 0.05, 0);
+    roomGroup.add(frameBottom);
+
+    const frameLeft = new THREE.Mesh(new THREE.BoxGeometry(0.12, mirrorHeight, 0.10), frameMat);
+    frameLeft.position.set(ROOM_SIZE / 2 - 0.05, 1.35, -mirrorWidth / 2 - 0.05);
+    roomGroup.add(frameLeft);
+
+    const frameRight = new THREE.Mesh(new THREE.BoxGeometry(0.12, mirrorHeight, 0.10), frameMat);
+    frameRight.position.set(ROOM_SIZE / 2 - 0.05, 1.35, mirrorWidth / 2 + 0.05);
+    roomGroup.add(frameRight);
+
+    const mirrorLed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.03, mirrorWidth),
+      new THREE.MeshBasicMaterial({ color: 0x93c5fd })
+    );
+    mirrorLed.position.set(ROOM_SIZE / 2 - 0.10, 1.35 + mirrorHeight / 2 - 0.02, 0);
+    roomGroup.add(mirrorLed);
+
+    // Стол (с реальной коллизией!)
+    const TABLE_POS = new THREE.Vector3(0, 0, -2.6);
+    const TABLE_W = 2.4;
+    const TABLE_D = 1.0;
+    const TABLE_H = 0.85;
+
+    const tableGroup = new THREE.Group();
+    tableGroup.position.copy(TABLE_POS);
+
+    const tableTop = new THREE.Mesh(
+      new THREE.BoxGeometry(TABLE_W, 0.08, TABLE_D),
+      new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.55 })
+    );
+    tableTop.position.y = TABLE_H - 0.04;
+    tableTop.castShadow = true;
+    tableTop.receiveShadow = true;
+    tableGroup.add(tableTop);
+
+    const legGeo = new THREE.BoxGeometry(0.09, TABLE_H - 0.08, 0.09);
+    const legMat = new THREE.MeshStandardMaterial({ color: 0x22262c, metalness: 0.7, roughness: 0.3 });
+    [[-1.1, -0.4], [1.1, -0.4], [-1.1, 0.4], [1.1, 0.4]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(legGeo, legMat);
+      leg.position.set(lx, (TABLE_H - 0.08) / 2, lz);
+      leg.castShadow = true;
+      tableGroup.add(leg);
+    });
+    roomGroup.add(tableGroup);
+
+    // Коллайдер стола (для игрока и для падения предметов на столешницу)
+    staticColliders.push({
+      minX: TABLE_POS.x - TABLE_W / 2,
+      maxX: TABLE_POS.x + TABLE_W / 2,
+      minY: 0,
+      maxY: TABLE_H,
+      minZ: TABLE_POS.z - TABLE_D / 2,
+      maxZ: TABLE_POS.z + TABLE_D / 2,
+      isSurface: true
+    });
+
+    // Бочки по углам (тоже с коллизией!)
+    const barrelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.95, 20);
+    const barrelMat = new THREE.MeshStandardMaterial({ color: 0x2b5876, metalness: 0.5, roughness: 0.4 });
+    [[-4.5, -4.2], [-3.7, -4.5], [4.3, -3.8]].forEach(([bx, bz]) => {
+      const barrel = new THREE.Mesh(barrelGeo, barrelMat);
+      barrel.position.set(bx, 0.475, bz);
+      barrel.castShadow = true;
+      barrel.receiveShadow = true;
+      roomGroup.add(barrel);
+
+      staticColliders.push({
+        minX: bx - 0.34,
+        maxX: bx + 0.34,
+        minY: 0,
+        maxY: 0.95,
+        minZ: bz - 0.34,
+        maxZ: bz + 0.34,
+        isSurface: true
+      });
+    });
+
+    // --- 4. ИНТЕРАКТИВНЫЕ ФИЗИЧЕСКИЕ ПРЕДМЕТЫ НА СТОЛЕ ---
+    const grabbables = [];
+
+    function spawnGrabItem(type, color, startPos, size = 0.11) {
+      let geo;
+      if (type === 'cube') geo = new THREE.BoxGeometry(size * 2, size * 2, size * 2);
+      else if (type === 'sphere') geo = new THREE.SphereGeometry(size, 24, 24);
+      else if (type === 'baton') geo = new THREE.CylinderGeometry(0.025, 0.03, 0.55, 16);
+
+      const mat = new THREE.MeshStandardMaterial({
+        color,
+        roughness: 0.3,
+        metalness: type === 'baton' ? 0.7 : 0.2
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.copy(startPos);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+
+      const item = {
+        mesh,
+        type,
+        radius: type === 'baton' ? 0.04 : size,
+        startPos: startPos.clone(),
+        vel: new THREE.Vector3(),
+        angVel: new THREE.Vector3(),
+        heldBy: null, // 'left' или 'right'
+        grabOffsetPos: new THREE.Vector3(),
+        grabOffsetQuat: new THREE.Quaternion()
+      };
+      grabbables.push(item);
+      return item;
+    }
+
+    function resetAllItems() {
+      grabbables.forEach(item => {
+        item.heldBy = null;
+        item.mesh.position.copy(item.startPos);
+        item.mesh.rotation.set(0, 0, item.type === 'baton' ? Math.PI / 2 : 0);
+        item.vel.set(0, 0, 0);
+        item.angVel.set(0, 0, 0);
+      });
+    }
+
+    // Спавним предметы на столе
+    spawnGrabItem('cube',   0xef4444, new THREE.Vector3(-0.65, TABLE_H + 0.10, TABLE_POS.z), 0.10);
+    spawnGrabItem('sphere', 0x3b82f6, new THREE.Vector3(-0.20, TABLE_H + 0.11, TABLE_POS.z + 0.05), 0.11);
+    spawnGrabItem('cube',   0x10b981, new THREE.Vector3( 0.25, TABLE_H + 0.09, TABLE_POS.z - 0.05), 0.09);
+    const baton = spawnGrabItem('baton', 0xf59e0b, new THREE.Vector3(0.75, TABLE_H + 0.04, TABLE_POS.z), 0.04);
+    baton.mesh.rotation.z = Math.PI / 2;
+
+    // --- 5. ЧЕЛОВЕЧЕСКИЙ АВАТАР (АНАТОМИЧЕСКИЕ ПРОПОРЦИИ + ФИКС ОБЗОРА) ---
+    const playerRig = new THREE.Group();
+    scene.add(playerRig);
+    playerRig.add(camera);
+
+    const matJacket = new THREE.MeshStandardMaterial({ color: 0x262e38, roughness: 0.75 });
+    const matHoodie = new THREE.MeshStandardMaterial({ color: 0x181d24, roughness: 0.85 });
+    const matJeans  = new THREE.MeshStandardMaterial({ color: 0x1d2530, roughness: 0.8 });
+    const matBelt   = new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.4, metalness: 0.5 });
+    const matGlove  = new THREE.MeshStandardMaterial({ color: 0x20242b, roughness: 0.6 });
+    const matSkin   = new THREE.MeshStandardMaterial({ color: 0xe0ac8b, roughness: 0.6 });
+    const matHair   = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.9 });
+    const matShoe   = new THREE.MeshStandardMaterial({ color: 0x12151a, roughness: 0.5 });
+    const matSole   = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
+
+    // Изолируем голову в отдельный слой (Layer 1), чтобы камера глаз (Layer 0) её НЕ видела изнутри,
+    // а зеркало (включаем ему Layer 1) её ОТРАЖАЛО!
+    const MIRROR_ONLY_LAYER = 1;
+
+    const bodyRoot = new THREE.Group();
+    scene.add(bodyRoot);
+
+    const torsoGroup = new THREE.Group();
+    bodyRoot.add(torsoGroup);
+
+    // Человеческая голова (видна ТОЛЬКО в зеркале!)
+    const mirrorHead = new THREE.Group();
+    mirrorHead.position.set(0, 0.0, 0.03);
+
+    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.105, 20, 20), matSkin);
+    cranium.scale.set(0.88, 1.12, 0.96);
+    mirrorHead.add(cranium);
+
+    // Волосы / шапка сверху головы
+    const hairCap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.108, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      matHair
+    );
+    hairCap.scale.set(0.90, 1.12, 0.98);
+    hairCap.position.y = 0.005;
+    mirrorHead.add(hairCap);
+
+    // Нос и уши для человеческого силуэта
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.035, 8), matSkin);
+    nose.rotation.x = -Math.PI / 2;
+    nose.position.set(0, -0.01, -0.105);
+    mirrorHead.add(nose);
+
+    [-0.092, 0.092].forEach(ex => {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 10), matSkin);
+      ear.scale.set(0.4, 1.1, 0.7);
+      ear.position.set(ex, -0.01, 0.01);
+      mirrorHead.add(ear);
+    });
+
+    // Аккуратный VR-шлем на глазах в зеркале
+    const questVisor = new THREE.Mesh(
+      new THREE.BoxGeometry(0.155, 0.065, 0.075),
+      new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.3 })
+    );
+    questVisor.position.set(0, 0.012, -0.095);
+    mirrorHead.add(questVisor);
+
+    const questStrap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.102, 0.102, 0.025, 20),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.8 })
+    );
+    questStrap.position.set(0, 0.015, 0.005);
+    mirrorHead.add(questStrap);
+
+    // Назначаем всей голове слой 1 (невидима для глаз игрока, видима в зеркале)
+    mirrorHead.traverse(obj => obj.layers.set(MIRROR_ONLY_LAYER));
+    wallMirror.camera.layers.enable(MIRROR_ONLY_LAYER);
+    torsoGroup.add(mirrorHead);
+
+    // Шея (тоже в слой 1, чтобы не лезла в камеру при взгляде вниз)
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.10, 14), matSkin);
+    neck.position.set(0, -0.11, 0.03);
+    neck.layers.set(MIRROR_ONLY_LAYER);
+    torsoGroup.add(neck);
+
+    // Человеческий торс (сглаженный капсулами/цилиндрами и сдвинутый чуть назад, чтобы при взгляде вниз видеть грудь, ремень и ноги!)
+    const upperChest = new THREE.Mesh(new THREE.CapsuleGeometry(0.115, 0.14, 10, 16), matJacket);
+    upperChest.rotation.z = Math.PI / 2;
+    upperChest.scale.set(1.0, 1.0, 0.65);
+    upperChest.position.set(0, -0.24, 0.05);
+    upperChest.castShadow = true;
+    torsoGroup.add(upperChest);
+
+    const midTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.125, 0.24, 16), matJacket);
+    midTorso.scale.set(1.05, 1.0, 0.68);
+    midTorso.position.set(0, -0.35, 0.05);
+    midTorso.castShadow = true;
+    torsoGroup.add(midTorso);
+
+    const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.132, 0.16, 16), matHoodie);
+    waist.scale.set(1.05, 1.0, 0.68);
+    waist.position.set(0, -0.53, 0.05);
+    waist.castShadow = true;
+    torsoGroup.add(waist);
+
+    // Ремень с пряжкой
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.045, 18), matBelt);
+    belt.scale.set(1.05, 1.0, 0.70);
+    belt.position.set(0, -0.61, 0.05);
+    torsoGroup.add(belt);
+
+    const buckle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.042, 0.02),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.2 })
+    );
+    buckle.position.set(0, -0.61, -0.042);
+    torsoGroup.add(buckle);
+
+    // Плечи (округлые суставы)
+    const leftShoulderMesh = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 12), matJacket);
+    leftShoulderMesh.position.set(-0.185, -0.22, 0.05);
+    torsoGroup.add(leftShoulderMesh);
+
+    const rightShoulderMesh = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 12), matJacket);
+    rightShoulderMesh.position.set(0.185, -0.22, 0.05);
+    torsoGroup.add(rightShoulderMesh);
+
+    const leftShoulderSocket = new THREE.Object3D();
+    leftShoulderSocket.position.set(-0.185, -0.22, 0.05);
+    torsoGroup.add(leftShoulderSocket);
+
+    const rightShoulderSocket = new THREE.Object3D();
+    rightShoulderSocket.position.set(0.185, -0.22, 0.05);
+    torsoGroup.add(rightShoulderSocket);
+
+    // Человеческие ноги (сужаются к щиколотке, с кроссовками)
+    function createHumanLeg(isLeft) {
+      const hip = new THREE.Group();
+      hip.position.set(isLeft ? -0.088 : 0.088, -0.64, 0.05);
+
+      // Бедро
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.054, 0.38, 14), matJeans);
+      thigh.position.y = -0.19;
+      thigh.castShadow = true;
+      hip.add(thigh);
+
+      // Колено
+      const knee = new THREE.Group();
+      knee.position.y = -0.38;
+      hip.add(knee);
+
+      const kneeJoint = new THREE.Mesh(new THREE.SphereGeometry(0.053, 12, 12), matJeans);
+      knee.add(kneeJoint);
+
+      // Голень
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.040, 0.38, 14), matJeans);
+      shin.position.y = -0.19;
+      shin.castShadow = true;
+      knee.add(shin);
+
+      // Кроссовок
+      const foot = new THREE.Group();
+      foot.position.y = -0.38;
+      knee.add(foot);
+
+      const shoeBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.13, 8, 12), matShoe);
+      shoeBody.rotation.x = Math.PI / 2;
+      shoeBody.scale.set(1.0, 1.0, 0.75);
+      shoeBody.position.set(0, 0.032, -0.045);
+      shoeBody.castShadow = true;
+      foot.add(shoeBody);
+
+      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.022, 0.22), matSole);
+      sole.position.set(0, 0.011, -0.045);
+      foot.add(sole);
+
+      return { hip, knee, foot };
+    }
+
+    const leftLeg = createHumanLeg(true);
+    const rightLeg = createHumanLeg(false);
+    torsoGroup.add(leftLeg.hip);
+    torsoGroup.add(rightLeg.hip);
+
+    // Детализированные кисти рук (правильная ориентация под контроллеры Quest!)
+    function createHumanHand(isLeft) {
+      const handRoot = new THREE.Group();
+      const side = isLeft ? 1 : -1;
+
+      // Запястье
+      const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.05, 14), matGlove);
+      wrist.rotation.x = Math.PI / 2;
+      wrist.position.z = 0.045;
+      handRoot.add(wrist);
+
+      // Анатомическая ладонь
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.022, 0.085), matGlove);
+      palm.position.set(0, 0, -0.022);
+      palm.castShadow = true;
+      handRoot.add(palm);
+
+      const fingers = [];
+      const fingerSpecs = [
+        { x:  0.028 * side, len: 0.064, rad: 0.0078, z: -0.064 },
+        { x:  0.009 * side, len: 0.072, rad: 0.0082, z: -0.066 },
+        { x: -0.010 * side, len: 0.066, rad: 0.0078, z: -0.064 },
+        { x: -0.028 * side, len: 0.052, rad: 0.0070, z: -0.059 }
+      ];
+
+      fingerSpecs.forEach(spec => {
+        const baseJoint = new THREE.Group();
+        baseJoint.position.set(spec.x, 0.002, spec.z);
+        handRoot.add(baseJoint);
+
+        const l1 = spec.len * 0.45;
+        const p1 = new THREE.Mesh(new THREE.CapsuleGeometry(spec.rad, l1 - spec.rad, 6, 8), matGlove);
+        p1.rotation.x = Math.PI / 2;
+        p1.position.z = -l1 / 2;
+        p1.castShadow = true;
+        baseJoint.add(p1);
+
+        const midJoint = new THREE.Group();
+        midJoint.position.z = -l1;
+        baseJoint.add(midJoint);
+
+        const l2 = spec.len * 0.32;
+        const p2 = new THREE.Mesh(new THREE.CapsuleGeometry(spec.rad * 0.92, l2 - spec.rad, 6, 8), matGlove);
+        p2.rotation.x = Math.PI / 2;
+        p2.position.z = -l2 / 2;
+        midJoint.add(p2);
+
+        const tipJoint = new THREE.Group();
+        tipJoint.position.z = -l2;
+        midJoint.add(tipJoint);
+
+        const l3 = spec.len * 0.23;
+        const p3 = new THREE.Mesh(new THREE.CapsuleGeometry(spec.rad * 0.85, l3 - spec.rad * 0.5, 6, 8), matSkin);
+        p3.rotation.x = Math.PI / 2;
+        p3.position.z = -l3 / 2;
+        tipJoint.add(p3);
+
+        fingers.push({ type: 'finger', baseJoint, midJoint, tipJoint });
+      });
+
+      // Большой палец
+      const thumbBase = new THREE.Group();
+      thumbBase.position.set(0.040 * side, -0.004, -0.016);
+      thumbBase.rotation.y = -0.55 * side;
+      thumbBase.rotation.z = -0.35 * side;
+      handRoot.add(thumbBase);
+
+      const t1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.024, 6, 8), matGlove);
+      t1.rotation.x = Math.PI / 2;
+      t1.position.z = -0.015;
+      thumbBase.add(t1);
+
+      const thumbMid = new THREE.Group();
+      thumbMid.position.z = -0.030;
+      thumbBase.add(thumbMid);
+
+      const t2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.020, 6, 8), matSkin);
+      t2.rotation.x = Math.PI / 2;
+      t2.position.z = -0.012;
+      thumbMid.add(t2);
+
+      fingers.push({ type: 'thumb', baseJoint: thumbBase, midJoint: thumbMid, side });
+
+      // Невидимая сфера захвата в центре ладони
+      const grabPoint = new THREE.Object3D();
+      grabPoint.position.set(0, -0.025, -0.035);
+      handRoot.add(grabPoint);
+
+      return { handRoot, fingers, grabPoint };
+    }
+
+    function updateHandCurl(handObj, curl) {
+      const c = THREE.MathUtils.clamp(curl, 0, 1);
+      handObj.fingers.forEach(f => {
+        if (f.type === 'finger') {
+          f.baseJoint.rotation.x = -c * 1.35;
+          f.midJoint.rotation.x  = -c * 1.45;
+          f.tipJoint.rotation.x  = -c * 1.05;
+        } else {
+          f.baseJoint.rotation.x = -c * 0.75;
+          f.baseJoint.rotation.y = (-0.55 - c * 0.45) * f.side;
+          f.midJoint.rotation.x  = -c * 0.95;
+        }
+      });
+    }
+
+    // Человеческие руки (плечо -> локоть -> предплечье с правильной толщиной)
+    function createHumanArm() {
+      const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.039, 0.25, 12), matJacket);
+      upperArm.castShadow = true;
+      scene.add(upperArm);
+
+      const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.039, 10, 10), matJacket);
+      scene.add(elbowJoint);
+
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.029, 0.24, 12), matHoodie);
+      forearm.castShadow = true;
+      scene.add(forearm);
+
+      return { upperArm, elbowJoint, forearm };
+    }
+
+    const leftArmLimb = createHumanArm();
+    const rightArmLimb = createHumanArm();
+
+    const _vDir = new THREE.Vector3();
+    const _vMid = new THREE.Vector3();
+    const _vElbow = new THREE.Vector3();
+    const _vUp = new THREE.Vector3(0, 1, 0);
+
+    function solveTwoBoneArm(shoulderPos, handPos, isLeft, armLimb, bodyForward) {
+      const L1 = 0.27;
+      const L2 = 0.25;
+
+      _vDir.subVectors(handPos, shoulderPos);
+      const dist = THREE.MathUtils.clamp(_vDir.length(), 0.12, L1 + L2 - 0.01);
+      _vDir.normalize();
+
+      const cosAngle = THREE.MathUtils.clamp((L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist), -1, 1);
+      const bendDist = Math.sqrt(Math.max(0, L1 * L1 - Math.pow(dist * cosAngle, 2)));
+      const alongDist = dist * cosAngle;
+
+      const sideVec = new THREE.Vector3().crossVectors(bodyForward, _vUp).normalize();
+      if (isLeft) sideVec.negate();
+      // Локоть смотрит вниз, чуть назад и в сторону (как у настоящего человека!)
+      const elbowHint = new THREE.Vector3(0, -1, 0)
+        .addScaledVector(sideVec, 0.45)
+        .addScaledVector(bodyForward, -0.35)
+        .normalize();
+
+      const bendDir = elbowHint.clone().addScaledVector(_vDir, -elbowHint.dot(_vDir)).normalize();
+      _vElbow.copy(shoulderPos).addScaledVector(_vDir, alongDist).addScaledVector(bendDir, bendDist);
+
+      armLimb.elbowJoint.position.copy(_vElbow);
+
+      _vMid.addVectors(shoulderPos, _vElbow).multiplyScalar(0.5);
+      armLimb.upperArm.position.copy(_vMid);
+      armLimb.upperArm.quaternion.setFromUnitVectors(_vUp, _vElbow.clone().sub(shoulderPos).normalize());
+
+      _vMid.addVectors(_vElbow, handPos).multiplyScalar(0.5);
+      armLimb.forearm.position.copy(_vMid);
+      armLimb.forearm.quaternion.setFromUnitVectors(_vUp, handPos.clone().sub(_vElbow).normalize());
+    }
+
+    // --- 6. КОНТРОЛЛЕРЫ META QUEST И ХВАТ ПРЕДМЕТОВ ---
+    const controller0 = renderer.xr.getController(0);
+    const controller1 = renderer.xr.getController(1);
+    playerRig.add(controller0);
+    playerRig.add(controller1);
+
+    const leftHandObj = createHumanHand(true);
+    const rightHandObj = createHumanHand(false);
+
+    let leftCtrl = controller0;
+    let rightCtrl = controller1;
+    leftCtrl.add(leftHandObj.handRoot);
+    rightCtrl.add(rightHandObj.handRoot);
+
+    const inputState = {
+      leftCurl: 0,
+      rightCurl: 0,
+      leftGrabbing: false,
+      rightGrabbing: false,
+      moveX: 0,
+      moveY: 0,
+      turnX: 0
+    };
+
+    const prevHandPos = { left: new THREE.Vector3(), right: new THREE.Vector3() };
+    const handVel = { left: new THREE.Vector3(), right: new THREE.Vector3() };
+
+    function onControllerConnected(event) {
+      const data = event.data;
+      if (data && data.handedness === 'left') {
+        leftCtrl = this;
+        leftCtrl.add(leftHandObj.handRoot);
+      } else if (data && data.handedness === 'right') {
+        rightCtrl = this;
+        rightCtrl.add(rightHandObj.handRoot);
+      }
+    }
+    controller0.addEventListener('connected', onControllerConnected);
+    controller1.addEventListener('connected', onControllerConnected);
+
+    // Функция захвата / броска предмета
+    function handleGrabLogic(side, isGrabbing, grabPointObj, handVelocity) {
+      const grabWorldPos = new THREE.Vector3();
+      const grabWorldQuat = new THREE.Quaternion();
+      grabPointObj.getWorldPosition(grabWorldPos);
+      grabPointObj.getWorldQuaternion(grabWorldQuat);
+
+      // Проверяем, держит ли эта рука уже что-то
+      const heldItem = grabbables.find(it => it.heldBy === side);
+
+      if (isGrabbing) {
+        if (!heldItem) {
+          // Ищем ближайший свободный предмет в радиусе 18 см от ладони
+          let closest = null;
+          let minDist = 0.18;
+          for (const item of grabbables) {
+            if (item.heldBy !== null) continue;
+            const d = grabWorldPos.distanceTo(item.mesh.position);
+            if (d < minDist) {
+              minDist = d;
+              closest = item;
+            }
+          }
+          if (closest) {
+            closest.heldBy = side;
+            closest.vel.set(0, 0, 0);
+            // Запоминаем смещение предмета относительно кисти
+            const invHandQuat = grabWorldQuat.clone().invert();
+            closest.grabOffsetPos.copy(closest.mesh.position).sub(grabWorldPos).applyQuaternion(invHandQuat);
+            closest.grabOffsetQuat.copy(invHandQuat).multiply(closest.mesh.quaternion);
+          }
+        } else {
+          // Плавно ведем предмет за рукой
+          const targetPos = closestPosFromHand(grabWorldPos, grabWorldQuat, heldItem.grabOffsetPos);
+          heldItem.mesh.position.copy(targetPos);
+          heldItem.mesh.quaternion.copy(grabWorldQuat).multiply(heldItem.grabOffsetQuat);
+        }
+      } else if (heldItem) {
+        // Отпустили кнопку — бросаем предмет с инерцией руки!
+        heldItem.heldBy = null;
+        heldItem.vel.copy(handVelocity).multiplyScalar(1.25);
+        heldItem.angVel.set(
+          (Math.random() - 0.5) * 4,
+          (Math.random() - 0.5) * 4,
+          (Math.random() - 0.5) * 4
+        );
+      }
+    }
+
+    function closestPosFromHand(handPos, handQuat, localOffset) {
+      return localOffset.clone().applyQuaternion(handQuat).add(handPos);
+    }
+
+    // Управление ПК для теста
+    const keys = {};
+    let pcYaw = 0, pcPitch = 0;
+    let isPointerLocked = false;
+
+    window.addEventListener('keydown', e => {
+      keys[e.code] = true;
+      if (e.code === 'KeyR') resetAllItems();
+    });
+    window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+    renderer.domElement.addEventListener('click', () => {
+      if (!renderer.xr.isPresenting) renderer.domElement.requestPointerLock();
+    });
+    document.addEventListener('pointerlockchange', () => {
+      isPointerLocked = document.pointerLockElement === renderer.domElement;
+    });
+    window.addEventListener('mousemove', e => {
+      if (isPointerLocked && !renderer.xr.isPresenting) {
+        pcYaw -= e.movementX * 0.0022;
+        pcPitch = THREE.MathUtils.clamp(pcPitch - e.movementY * 0.0022, -1.45, 1.45);
+      }
+    });
+    window.addEventListener('mousedown', e => {
+      if (!renderer.xr.isPresenting) {
+        if (e.button === 0) { inputState.leftCurl = 1; inputState.leftGrabbing = true; }
+        if (e.button === 2) { inputState.rightCurl = 1; inputState.rightGrabbing = true; }
+      }
+    });
+    window.addEventListener('mouseup', e => {
+      if (!renderer.xr.isPresenting) {
+        if (e.button === 0) { inputState.leftCurl = 0; inputState.leftGrabbing = false; }
+        if (e.button === 2) { inputState.rightCurl = 0; inputState.rightGrabbing = false; }
+      }
+    });
+    window.addEventListener('contextmenu', e => e.preventDefault());
+
+    // --- 7. КОЛЛИЗИЯ ИГРОКА СО СТОЛОМ, БОЧКАМИ И СТЕНАМИ ---
+    function resolvePlayerCollision(pos, radius = 0.28) {
+      const limit = ROOM_SIZE / 2 - radius - 0.15;
+      pos.x = THREE.MathUtils.clamp(pos.x, -limit, limit);
+      pos.z = THREE.MathUtils.clamp(pos.z, -limit, limit);
+
+      for (const box of staticColliders) {
+        const closestX = THREE.MathUtils.clamp(pos.x, box.minX, box.maxX);
+        const closestZ = THREE.MathUtils.clamp(pos.z, box.minZ, box.maxZ);
+        const dx = pos.x - closestX;
+        const dz = pos.z - closestZ;
+        const distSq = dx * dx + dz * dz;
+
+        if (distSq < radius * radius) {
+          const dist = Math.sqrt(distSq);
+          if (dist > 0.0001) {
+            const push = (radius - dist) / dist;
+            pos.x += dx * push;
+            pos.z += dz * push;
+          } else {
+            pos.z += radius;
+          }
+        }
+      }
+    }
+
+    // --- 8. ГЛАВНЫЙ ЦИКЛ ---
+    const clock = new THREE.Clock();
+    let walkCycle = 0;
+    let resetBtnCooldown = 0;
+
+    const _headWorldPos = new THREE.Vector3();
+    const _headWorldQuat = new THREE.Quaternion();
+    const _headEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    const _forward = new THREE.Vector3();
+    const _right = new THREE.Vector3();
+    const _leftShoulderPos = new THREE.Vector3();
+    const _rightShoulderPos = new THREE.Vector3();
+    const _leftHandPos = new THREE.Vector3();
+    const _rightHandPos = new THREE.Vector3();
+
+    renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const isVR = renderer.xr.isPresenting;
+      if (resetBtnCooldown > 0) resetBtnCooldown -= dt;
+
+      inputState.moveX = 0;
+      inputState.moveY = 0;
+      inputState.turnX = 0;
+
+      if (isVR) {
+        const session = renderer.xr.getSession();
+        if (session) {
+          for (const source of session.inputSources) {
+            if (!source.gamepad) continue;
+            const gp = source.gamepad;
+
+            // В Quest: buttons[0] = курок (Trigger), buttons[1] = боковая кнопка хвата (Grip)
+            const trig = gp.buttons && gp.buttons[0] ? gp.buttons[0].value : 0;
+            const grip = gp.buttons && gp.buttons[1] ? gp.buttons[1].value : 0;
+            const curlVal = Math.max(trig, grip);
+            const isGrab = trig > 0.55 || grip > 0.55;
+
+            const axX = gp.axes.length >= 4 ? gp.axes[2] : (gp.axes[0] || 0);
+            const axY = gp.axes.length >= 4 ? gp.axes[3] : (gp.axes[1] || 0);
+
+            if (source.handedness === 'left') {
+              inputState.leftCurl = curlVal;
+              inputState.leftGrabbing = isGrab;
+              if (Math.abs(axX) > 0.15) inputState.moveX = axX;
+              if (Math.abs(axY) > 0.15) inputState.moveY = axY;
+            } else if (source.handedness === 'right') {
+              inputState.rightCurl = curlVal;
+              inputState.rightGrabbing = isGrab;
+              if (Math.abs(axX) > 0.15) inputState.turnX = axX;
+
+              // Кнопка A (buttons[4]) возвращает предметы на стол
+              if (gp.buttons && gp.buttons[4] && gp.buttons[4].pressed && resetBtnCooldown <= 0) {
+                resetAllItems();
+                resetBtnCooldown = 0.5;
+              }
+            }
+          }
+        }
+      } else {
+        if (keys['KeyW']) inputState.moveY = -1;
+        if (keys['KeyS']) inputState.moveY = 1;
+        if (keys['KeyA']) inputState.moveX = -1;
+        if (keys['KeyD']) inputState.moveX = 1;
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = pcYaw;
+        camera.rotation.x = pcPitch;
+      }
+
+      if (isVR && Math.abs(inputState.turnX) > 0.2) {
+        playerRig.rotation.y -= inputState.turnX * 2.1 * dt;
+      }
+
+      camera.getWorldPosition(_headWorldPos);
+      camera.getWorldQuaternion(_headWorldQuat);
+      _headEuler.setFromQuaternion(_headWorldQuat, 'YXZ');
+
+      _forward.set(-Math.sin(_headEuler.y), 0, -Math.cos(_headEuler.y)).normalize();
+      _right.set(Math.cos(_headEuler.y), 0, -Math.sin(_headEuler.y)).normalize();
+
+      // Ходьба с проверкой коллизий!
+      const moveSpeed = 2.3;
+      const moveVec = new THREE.Vector3();
+      moveVec.addScaledVector(_forward, -inputState.moveY);
+      moveVec.addScaledVector(_right, inputState.moveX);
+
+      const isMoving = moveVec.lengthSq() > 0.001;
+      if (isMoving) {
+        moveVec.normalize().multiplyScalar(moveSpeed * dt);
+        playerRig.position.add(moveVec);
+      }
+
+      // Проверяем коллизию именно по мировым координатам головы!
+      camera.getWorldPosition(_headWorldPos);
+      const beforeX = _headWorldPos.x;
+      const beforeZ = _headWorldPos.z;
+      resolvePlayerCollision(_headWorldPos, 0.28);
+      playerRig.position.x += (_headWorldPos.x - beforeX);
+      playerRig.position.z += (_headWorldPos.z - beforeZ);
+
+      camera.getWorldPosition(_headWorldPos);
+
+      // Позиция тела (смещаем чуть назад от глаз, чтобы при взгляде вниз видеть грудь, а не проваливаться в неё)
+      bodyRoot.position.set(_headWorldPos.x, _headWorldPos.y, _headWorldPos.z);
+
+      let diff = _headEuler.y - bodyRoot.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      bodyRoot.rotation.y += diff * Math.min(1, dt * 8);
+
+      mirrorHead.rotation.x = _headEuler.x * 0.65;
+
+      const currentHeight = Math.max(1.0, _headWorldPos.y);
+      const legScale = currentHeight / 1.65;
+      torsoGroup.scale.set(1, legScale, 1);
+
+      if (isMoving) {
+        walkCycle += dt * 9.5;
+        const swing = Math.sin(walkCycle) * 0.42;
+        const kneeBendL = Math.max(0, Math.sin(walkCycle + 0.5)) * 0.60;
+        const kneeBendR = Math.max(0, Math.sin(walkCycle + Math.PI + 0.5)) * 0.60;
+
+        leftLeg.hip.rotation.x = swing;
+        leftLeg.knee.rotation.x = -kneeBendL;
+
+        rightLeg.hip.rotation.x = -swing;
+        rightLeg.knee.rotation.x = -kneeBendR;
+
+        torsoGroup.position.y = Math.abs(Math.cos(walkCycle)) * 0.012;
+      } else {
+        walkCycle = 0;
+        leftLeg.hip.rotation.x = THREE.MathUtils.lerp(leftLeg.hip.rotation.x, 0, dt * 10);
+        leftLeg.knee.rotation.x = THREE.MathUtils.lerp(leftLeg.knee.rotation.x, 0, dt * 10);
+        rightLeg.hip.rotation.x = THREE.MathUtils.lerp(rightLeg.hip.rotation.x, 0, dt * 10);
+        rightLeg.knee.rotation.x = THREE.MathUtils.lerp(rightLeg.knee.rotation.x, 0, dt * 10);
+        torsoGroup.position.y = THREE.MathUtils.lerp(torsoGroup.position.y, 0, dt * 10);
+      }
+
+      if (!isVR) {
+        const lTarget = _headWorldPos.clone()
+          .addScaledVector(_forward, 0.45)
+          .addScaledVector(_right, -0.20)
+          .add(new THREE.Vector3(0, -0.20, 0));
+        const rTarget = _headWorldPos.clone()
+          .addScaledVector(_forward, 0.45)
+          .addScaledVector(_right, 0.20)
+          .add(new THREE.Vector3(0, -0.20, 0));
+
+        leftCtrl.position.copy(lTarget);
+        leftCtrl.quaternion.copy(_headWorldQuat);
+
+        rightCtrl.position.copy(rTarget);
+        rightCtrl.quaternion.copy(_headWorldQuat);
+      }
+
+      // Считаем скорость рук для броска предметов
+      leftHandObj.handRoot.getWorldPosition(_leftHandPos);
+      rightHandObj.handRoot.getWorldPosition(_rightHandPos);
+
+      if (dt > 0) {
+        handVel.left.subVectors(_leftHandPos, prevHandPos.left).divideScalar(dt);
+        handVel.right.subVectors(_rightHandPos, prevHandPos.right).divideScalar(dt);
+      }
+      prevHandPos.left.copy(_leftHandPos);
+      prevHandPos.right.copy(_rightHandPos);
+
+      // Логика хвата и броска предметов
+      handleGrabLogic('left', inputState.leftGrabbing, leftHandObj.grabPoint, handVel.left);
+      handleGrabLogic('right', inputState.rightGrabbing, rightHandObj.grabPoint, handVel.right);
+
+      // Физика свободных предметов (гравитация, отскок от пола, стола и стен)
+      for (const item of grabbables) {
+        if (item.heldBy !== null) continue;
+
+        item.vel.y -= 9.81 * dt; // гравитация
+        item.mesh.position.addScaledVector(item.vel, dt);
+        item.mesh.rotation.x += item.angVel.x * dt;
+        item.mesh.rotation.y += item.angVel.y * dt;
+        item.mesh.rotation.z += item.angVel.z * dt;
+
+        // Пол комнаты
+        if (item.mesh.position.y - item.radius < 0) {
+          item.mesh.position.y = item.radius;
+          if (item.vel.y < -0.5) item.vel.y = -item.vel.y * 0.45;
+          else item.vel.y = 0;
+          item.vel.x *= 0.88;
+          item.vel.z *= 0.88;
+          item.angVel.multiplyScalar(0.85);
+        }
+
+        // Стол и бочки (чтобы предметы лежали на столе и отскакивали от него)
+        for (const box of staticColliders) {
+          const withinX = item.mesh.position.x + item.radius > box.minX && item.mesh.position.x - item.radius < box.maxX;
+          const withinZ = item.mesh.position.z + item.radius > box.minZ && item.mesh.position.z - item.radius < box.maxZ;
+          if (withinX && withinZ) {
+            if (item.mesh.position.y - item.radius < box.maxY && item.mesh.position.y > box.maxY - 0.15 && item.vel.y <= 0) {
+              item.mesh.position.y = box.maxY + item.radius;
+              if (item.vel.y < -0.5) item.vel.y = -item.vel.y * 0.4;
+              else item.vel.y = 0;
+              item.vel.x *= 0.85;
+              item.vel.z *= 0.85;
+              item.angVel.multiplyScalar(0.8);
+            }
+          }
+        }
+
+        // Стены комнаты
+        const roomLim = ROOM_SIZE / 2 - item.radius - 0.05;
+        if (item.mesh.position.x > roomLim) { item.mesh.position.x = roomLim; item.vel.x *= -0.5; }
+        if (item.mesh.position.x < -roomLim) { item.mesh.position.x = -roomLim; item.vel.x *= -0.5; }
+        if (item.mesh.position.z > roomLim) { item.mesh.position.z = roomLim; item.vel.z *= -0.5; }
+        if (item.mesh.position.z < -roomLim) { item.mesh.position.z = -roomLim; item.vel.z *= -0.5; }
+      }
+
+      // Сгибание пальцев (если держишь предмет, пальцы обхватывают его наполовину, а не проваливаются насквозь)
+      const leftHeld = grabbables.some(it => it.heldBy === 'left');
+      const rightHeld = grabbables.some(it => it.heldBy === 'right');
+      updateHandCurl(leftHandObj, leftHeld ? 0.55 : inputState.leftCurl);
+      updateHandCurl(rightHandObj, rightHeld ? 0.55 : inputState.rightCurl);
+
+      // Обновление IK-рук
+      bodyRoot.updateMatrixWorld(true);
+      leftShoulderSocket.getWorldPosition(_leftShoulderPos);
+      rightShoulderSocket.getWorldPosition(_rightShoulderPos);
+
+      solveTwoBoneArm(_leftShoulderPos, _leftHandPos, true, leftArmLimb, _forward);
+      solveTwoBoneArm(_rightShoulderPos, _rightHandPos, false, rightArmLimb, _forward);
+
+      renderer.render(scene, camera);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
