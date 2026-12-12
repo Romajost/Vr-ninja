@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>SHADOW BLADE VR</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-serif}
+#go{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 22px;font:700 18px sans-serif;background:#c1272d;color:#fff;border:0;border-radius:10px;z-index:5}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head><body>
+<button id="go">Войти в VR</button>
+<script>
+// ---------- setup ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14121c);
+const rig = new THREE.Group();
+scene.add(rig);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 100);
+rig.add(camera);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+// ---------- room ----------
+scene.add(new THREE.HemisphereLight(0xffffff, 0x332233, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 0.6);
+sun.position.set(2, 4, 2);
+scene.add(sun);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.MeshStandardMaterial({ color: 0x2a2630 }));
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x3a3442, side: THREE.DoubleSide });
+[[0, 1.5, -6, 12, 3, 0.2], [0, 1.5, 6, 12, 3, 0.2], [-6, 1.5, 0, 0.2, 3, 12], [6, 1.5, 0, 0.2, 3, 12]].forEach(w => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w[3], w[4], w[5]), wallMat);
+  m.position.set(w[0], w[1], w[2]);
+  scene.add(m);
+});
+const TABLE = { x: 1.6, z: -1.2, hx: 0.6, hz: 0.35, top: 0.8 };
+const table = new THREE.Mesh(new THREE.BoxGeometry(TABLE.hx * 2, 0.8, TABLE.hz * 2), new THREE.MeshStandardMaterial({ color: 0x5a3a2a }));
+table.position.set(TABLE.x, 0.4, TABLE.z);
+scene.add(table);
+
+// ---------- objects with simple physics ----------
+const objs = [];
+function addObj(mesh, r, x, y, z) {
+  mesh.position.set(x, y, z);
+  scene.add(mesh);
+  const o = { mesh, r, v: new THREE.Vector3(), py: y, holders: [], piece: false, katana: false };
+  objs.push(o);
+  return o;
+}
+function cube(s, color, x, y, z) {
+  return addObj(new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color })), s / 2, x, y, z);
+}
+cube(0.12, 0xd0a040, TABLE.x - 0.3, TABLE.top + 0.06, TABLE.z);
+cube(0.12, 0x4080d0, TABLE.x + 0.15, TABLE.top + 0.06, TABLE.z + 0.1);
+cube(0.2, 0xc04040, -2, 0.1, -2);
+cube(0.2, 0x40c060, -1, 0.1, -3);
+
+// katana: blade along local -Z, hilt toward +Z
+const katanaGroup = new THREE.Group();
+const blade = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.01, 0.9), new THREE.MeshStandardMaterial({ color: 0xdde6f0, metalness: 0.6, roughness: 0.3 }));
+blade.position.z = -0.45;
+katanaGroup.add(blade);
+const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 8), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+hilt.rotation.x = Math.PI / 2;
+hilt.position.z = 0.1;
+katanaGroup.add(hilt);
+const katana = addObj(katanaGroup, 0.03, TABLE.x, TABLE.top + 0.02, TABLE.z);
+katana.katana = true;
+katanaGroup.rotation.y = Math.PI / 2;
+
+// ---------- dummy with cuttable parts ----------
+const dummy = new THREE.Group();
+dummy.position.set(0, 0, -3.5);
+dummy.userData = { hp: 10, dead: false, respawn: 0, wob: 0 };
+scene.add(dummy);
+const dparts = [];
+function dpart(name, geo, x, y, z, r) {
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xd8c8a0 }));
+  m.position.set(x, y, z);
+  dummy.add(m);
+  const p = { name, mesh: m, r, cut: false };
+  dparts.push(p);
+  return p;
+}
+const base = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.3, 0.05, 16), new THREE.MeshStandardMaterial({ color: 0x4a3a2a }));
+base.position.y = 0.025;
+dummy.add(base);
+dpart('torso', new THREE.BoxGeometry(0.42, 0.6, 0.26), 0, 1.15, 0, 0.3);
+dpart('head', new THREE.SphereGeometry(0.14, 16, 12), 0, 1.72, 0, 0.15);
+dpart('armL', new THREE.BoxGeometry(0.12, 0.55, 0.12), -0.3, 1.15, 0, 0.12);
+dpart('armR', new THREE.BoxGeometry(0.12, 0.55, 0.12), 0.3, 1.15, 0, 0.12);
+dpart('legL', new THREE.BoxGeometry(0.16, 0.75, 0.18), -0.12, 0.45, 0, 0.2);
+dpart('legR', new THREE.BoxGeometry(0.16, 0.75, 0.18), 0.12, 0.45, 0, 0.2);
+
+// ---------- blood ----------
+const bloodGeo = new THREE.SphereGeometry(0.012, 4, 4);
+const bloodMat = new THREE.MeshStandardMaterial({ color: 0xa00c10 });
+const poolGeo = new THREE.CircleGeometry(1, 14);
+const poolMat = new THREE.MeshStandardMaterial({ color: 0x4a0808 });
+const drops = [];
+const pools = [];
+function spawnBlood(p, n, power) {
+  for (let i = 0; i < n; i++) {
+    const m = new THREE.Mesh(bloodGeo, bloodMat);
+    m.position.copy(p);
+    scene.add(m);
+    drops.push({ m, v: new THREE.Vector3((Math.random() - 0.5) * 2 * power, Math.random() * power, (Math.random() - 0.5) * 2 * power), life: 1.5 });
+  }
+}
+function addPool(x, z) {
+  const m = new THREE.Mesh(poolGeo, poolMat);
+  m.rotation.x = -Math.PI / 2;
+  m.position.set(x, 0.003, z);
+  const s = 0.12 + Math.random() * 0.2;
+  m.scale.set(s, s, 1);
+  scene.add(m);
+  pools.push(m);
+  if (pools.length > 60) scene.remove(pools.shift());
+}
+
+// ---------- controllers and hands ----------
+const C = {};
+const tmp = new THREE.Vector3();
+const tmp2 = new THREE.Vector3();
+const tmpQ = new THREE.Quaternion();
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  rig.add(c);
+  c.userData = { src: null, vel: new THREE.Vector3(), prev: null, grab: null, pb: {}, punchCd: 0 };
+  c.addEventListener('connected', e => {
+    c.userData.src = e.data;
+    C[e.data.handedness] = c;
+  });
+  c.addEventListener('disconnected', () => { c.userData.src = null; });
+  const hand = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.12), new THREE.MeshStandardMaterial({ color: 0xe0b090 }));
+  hand.position.z = -0.04;
+  c.add(hand);
+}
+function axes(h) {
+  const c = C[h];
+  const g = c && c.userData.src && c.userData.src.gamepad;
+  if (!g) return [0, 0];
+  const a = g.axes;
+  return a.length >= 4 ? [a[2], a[3]] : [a[0] || 0, a[1] || 0];
+}
+function btn(h, i) {
+  const c = C[h];
+  const g = c && c.userData.src && c.userData.src.gamepad;
+  return !!(g && g.buttons[i] && g.buttons[i].pressed);
+}
+// calls onDown on press, onUp on release
+function edges(h, i, onDown, onUp) {
+  const c = C[h];
+  if (!c) return;
+  const now = btn(h, i);
+  const was = !!c.userData.pb[i];
+  if (now && !was && onDown) onDown();
+  if (!now && was && onUp) onUp();
+  c.userData.pb[i] = now;
+}
+
+// ---------- grabbing ----------
+function grab(h) {
+  const c = C[h];
+  if (!c) return;
+  c.getWorldPosition(tmp);
+  let best = null, bd = 0.2;
+  for (const o of objs) {
+    const d = o.mesh.position.distanceTo(tmp);
+    if (d < bd) { bd = d; best = o; }
+  }
+  if (best) {
+    best.holders.push(h);
+    c.userData.grab = best;
+  }
+}
+function release(h) {
+  const c = C[h];
+  if (!c) return;
+  for (const o of objs) {
+    const i = o.holders.indexOf(h);
+    if (i >= 0) {
+      o.holders.splice(i, 1);
+      if (o.holders.length === 0) {
+        o.v.copy(c.userData.vel).multiplyScalar(0.8);
+        if (o.v.length() > 6) o.v.setLength(6);
+      }
+    }
+  }
+  c.userData.grab = null;
+}
+
+// ---------- dummy logic ----------
+function killDummy() {
+  dummy.userData.dead = true;
+  dummy.visible = false;
+  dummy.userData.respawn = 3;
+  addPool(dummy.position.x, dummy.position.z);
+  spawnBlood(dummy.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 40, 1.5);
+}
+function resetDummy() {
+  dummy.visible = true;
+  dummy.userData.dead = false;
+  dummy.userData.hp = 10;
+  dparts.forEach(p => { p.cut = false; p.mesh.visible = true; });
+  for (let i = objs.length - 1; i >= 0; i--) {
+    if (objs[i].piece) { scene.remove(objs[i].mesh); objs.splice(i, 1); }
+  }
+}
+function cutPart(p, at, vel) {
+  p.cut = true;
+  p.mesh.visible = false;
+  p.mesh.getWorldPosition(tmp2);
+  const m = new THREE.Mesh(p.mesh.geometry, p.mesh.material);
+  const o = addObj(m, p.r * 0.8, tmp2.x, tmp2.y, tmp2.z);
+  o.piece = true;
+  o.v.copy(vel).multiplyScalar(0.4).add(new THREE.Vector3((Math.random() - 0.5), 0.5, (Math.random() - 0.5)));
+  spawnBlood(at, 30, 1.2);
+  addPool(tmp2.x, tmp2.z);
+  if (p.name === 'head' || p.name === 'torso') killDummy();
+}
+function punchDummy(h, at) {
+  dummy.userData.hp -= 1;
+  dummy.userData.wob = 0.3;
+  spawnBlood(at, 10, 0.8);
+  if (dummy.userData.hp <= 0) killDummy();
+}
+
+// ---------- state ----------
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; });
+addEventListener('keyup', e => { keys[e.code] = false; });
+let paused = false;
+let focusOn = false;
+let focus = 1;
+const MOVE = 2.2, TURN = 2.0, GRAV = 11;
+rig.userData = { y: 0, vy: 0, onG: true, cr: 0 };
+
+// pause text overlay
+const pc = document.createElement('canvas');
+pc.width = 256; pc.height = 64;
+const pctx = pc.getContext('2d');
+pctx.fillStyle = '#e8c060';
+pctx.font = 'bold 40px sans-serif';
+pctx.textAlign = 'center';
+pctx.fillText('ПАУЗА', 128, 48);
+const pauseMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.15), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(pc), transparent: true }));
+pauseMesh.position.set(0, 0, -0.6);
+pauseMesh.visible = false;
+camera.add(pauseMesh);
+
+// ---------- frame update ----------
+function update(dt) {
+  // controller velocities
+  for (const h of ['left', 'right']) {
+    const c = C[h];
+    if (!c) continue;
+    c.getWorldPosition(tmp);
+    if (c.userData.prev) c.userData.vel.subVectors(tmp, c.userData.prev).divideScalar(Math.max(dt, 1e-4));
+    if (!c.userData.prev) c.userData.prev = new THREE.Vector3();
+    c.userData.prev.copy(tmp);
+  }
+
+  // pause on X (left), works while paused too
+  edges('left', 4, () => { paused = !paused; pauseMesh.visible = paused; });
+  if (paused) return;
+
+  let L = axes('left'), R = axes('right');
+  if (!C.left && !C.right) {
+    // desktop test: WASD move, Q/E turn, Shift crouch
+    L = [(keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), (keys.KeyS ? 1 : 0) - (keys.KeyW ? 1 : 0)];
+    R = [(keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0), (keys.ShiftLeft ? 1 : 0)];
+  }
+
+  // smooth turn on right stick
+  rig.rotation.y -= R[0] * TURN * dt;
+
+  // move on left stick relative to head direction
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd);
+  fwd.y = 0;
+  if (fwd.lengthSq() > 0) fwd.normalize();
+  const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0));
+  rig.position.x += (fwd.x * -L[1] + right.x * L[0]) * MOVE * dt;
+  rig.position.z += (fwd.z * -L[1] + right.z * L[0]) * MOVE * dt;
+  rig.position.x = Math.max(-5.6, Math.min(5.6, rig.position.x));
+  rig.position.z = Math.max(-5.6, Math.min(5.6, rig.position.z));
+
+  // crouch on right stick down
+  const crT = R[1] > 0.6 ? 0.5 : 0;
+  rig.userData.cr += (crT - rig.userData.cr) * Math.min(1, dt * 10);
+
+  // jump on A (right)
+  edges('right', 4, () => {
+    if (rig.userData.onG) { rig.userData.vy = 4.6; rig.userData.onG = false; }
+  });
+  rig.userData.vy -= GRAV * dt;
+  rig.userData.y += rig.userData.vy * dt;
+  if (rig.userData.y <= 0) { rig.userData.y = 0; rig.userData.vy = 0; rig.userData.onG = true; }
+  rig.position.y = rig.userData.y - rig.userData.cr;
+
+  // focus toggle on B (right)
+  edges('right', 5, () => { focusOn = !focusOn; });
+  let scale = 1;
+  if (focusOn && focus > 0) { scale = 0.3; focus -= dt * 0.35; }
+  else { focus = Math.min(1, focus + dt * 0.05); }
+  if (focus <= 0) focusOn = false;
+  const sdt = dt * scale;
+
+  // grab on triggers
+  for (const h of ['left', 'right']) {
+    edges(h, 0, () => grab(h), () => release(h));
+  }
+
+  // physics
+  for (const o of objs) {
+    if (o.holders.length > 0) {
+      tmp.set(0, 0, 0);
+      let n = 0;
+      for (const h of o.holders) {
+        const c = C[h];
+        if (!c) continue;
+        c.getWorldPosition(tmp2);
+        tmp.add(tmp2);
+        n++;
+        if (o.holders.length === 1) { c.getWorldQuaternion(tmpQ); if (o.katana) o.mesh.quaternion.copy(tmpQ); }
+      }
+      if (n > 0) o.mesh.position.copy(tmp.divideScalar(n));
+      o.v.set(0, 0, 0);
+      o.py = o.mesh.position.y;
+      continue;
+    }
+    o.v.y -= 9.8 * sdt;
+    o.mesh.position.addScaledVector(o.v, sdt);
+    const p = o.mesh.position;
+    const inTable = Math.abs(p.x - TABLE.x) < TABLE.hx && Math.abs(p.z - TABLE.z) < TABLE.hz;
+    const surface = inTable ? TABLE.top : 0;
+    if (o.py >= surface + o.r - 0.001 && p.y < surface + o.r) {
+      p.y = surface + o.r;
+      if (o.v.y < -0.5) o.v.y *= -0.3; else o.v.y = 0;
+      o.v.x *= 0.7; o.v.z *= 0.7;
+    }
+    p.x = Math.max(-5.6, Math.min(5.6, p.x));
+    p.z = Math.max(-5.6, Math.min(5.6, p.z));
+    o.py = p.y;
+  }
+
+  // katana cutting: blade middle vs dummy parts
+  const kObj = objs.find(o => o.katana);
+  if (kObj && kObj.holders.includes('right') && C.right) {
+    const speed = C.right.userData.vel.length();
+    if (speed > 1.0 && !dummy.userData.dead) {
+      const mid = katanaGroup.localToWorld(new THREE.Vector3(0, 0, -0.45));
+      for (const p of dparts) {
+        if (p.cut) continue;
+        p.mesh.getWorldPosition(tmp2);
+        if (tmp2.distanceTo(mid) < p.r + 0.05) cutPart(p, mid, C.right.userData.vel);
+      }
+    }
+  }
+
+  // punching with left hand
+  if (C.left && !dummy.userData.dead) {
+    C.left.userData.punchCd = Math.max(0, C.left.userData.punchCd - dt);
+    const sp = C.left.userData.vel.length();
+    if (sp > 1.0 && C.left.userData.punchCd <= 0) {
+      C.left.getWorldPosition(tmp);
+      for (const p of dparts) {
+        if (p.cut) continue;
+        p.mesh.getWorldPosition(tmp2);
+        if (tmp2.distanceTo(tmp) < p.r + 0.06) {
+          punchDummy('left', tmp.clone());
+          C.left.userData.punchCd = 0.35;
+          break;
+        }
+      }
+    }
+  }
+
+  // dummy wobble and respawn
+  if (dummy.userData.wob > 0) {
+    dummy.rotation.z = Math.sin(performance.now() / 40) * dummy.userData.wob;
+    dummy.userData.wob *= 0.9;
+    if (dummy.userData.wob < 0.01) { dummy.userData.wob = 0; dummy.rotation.z = 0; }
+  }
+  if (dummy.userData.dead) {
+    dummy.userData.respawn -= dt;
+    if (dummy.userData.respawn <= 0) resetDummy();
+  }
+
+  // blood particles
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const d = drops[i];
+    d.v.y -= 9.8 * dt;
+    d.m.position.addScaledVector(d.v, dt);
+    d.life -= dt;
+    if (d.m.position.y < 0.01) { d.m.position.y = 0.01; d.v.set(0, 0, 0); }
+    if (d.life <= 0) { scene.remove(d.m); drops.splice(i, 1); }
+  }
+
+  // keep the katana on the table until grabbed
+  if (kObj && kObj.holders.length === 0 && kObj.mesh.position.y < TABLE.top) {
+    kObj.mesh.position.y = TABLE.top + 0.02;
+  }
+
+  // release grabs when trigger released is handled in edges, nothing else here
+}
+
+// ---------- session ----------
+const go = document.getElementById('go');
+go.addEventListener('click', () => {
+  if (!navigator.xr) { go.textContent = 'WebXR не поддерживается'; return; }
+  navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] })
+    .then(s => {
+      renderer.xr.setSession(s);
+      go.style.display = 'none';
+    })
+    .catch(e => { go.textContent = 'Не удалось: ' + e.message; });
+});
+
+let last = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt);
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script></body></html>
