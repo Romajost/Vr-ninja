@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>SHADOW BLADE VR</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-serif}
+#go{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 22px;font:700 18px sans-serif;background:#c1272d;color:#fff;border:0;border-radius:10px;z-index:5}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head><body>
+<button id="go">Войти в VR</button>
+<script>
+// ================= SETUP =================
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14121c);
+const rig = new THREE.Group();
+scene.add(rig);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 100);
+rig.add(camera);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+const UP = new THREE.Vector3(0, 1, 0);
+const ZERO = new THREE.Vector3();
+const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), tmp3 = new THREE.Vector3();
+const tmpQ = new THREE.Quaternion(), tmpQ2 = new THREE.Quaternion();
+
+// ================= ROOM =================
+scene.add(new THREE.HemisphereLight(0xffffff, 0x332233, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 0.6);
+sun.position.set(2, 4, 2);
+scene.add(sun);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.MeshStandardMaterial({ color: 0x2a2630 }));
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x3a3442, side: THREE.DoubleSide });
+[[0, 1.5, -6, 12, 3, 0.2], [0, 1.5, 6, 12, 3, 0.2], [-6, 1.5, 0, 0.2, 3, 12], [6, 1.5, 0, 0.2, 3, 12]].forEach(w => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w[3], w[4], w[5]), wallMat);
+  m.position.set(w[0], w[1], w[2]);
+  scene.add(m);
+});
+const TABLE = { x: 1.6, z: -1.2, hx: 0.6, hz: 0.35, top: 0.8 };
+const table = new THREE.Mesh(new THREE.BoxGeometry(TABLE.hx * 2, 0.8, TABLE.hz * 2), new THREE.MeshStandardMaterial({ color: 0x5a3a2a }));
+table.position.set(TABLE.x, 0.4, TABLE.z);
+scene.add(table);
+
+// MIRROR on the back wall (real reflection via cube camera, updated every 3 frames)
+const cubeRT = new THREE.WebGLCubeRenderTarget(128);
+const cubeCam = new THREE.CubeCamera(0.1, 50, cubeRT);
+cubeCam.position.set(0, 1.5, -5.6);
+scene.add(cubeCam);
+const mirror = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.8), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.02, envMap: cubeRT.texture }));
+mirror.position.set(0, 1.5, -5.89);
+scene.add(mirror);
+const frame = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.9, 0.05), new THREE.MeshStandardMaterial({ color: 0x3a2a1a }));
+frame.position.set(0, 1.5, -5.92);
+scene.add(frame);
+let mirrorTick = 0;
+
+// ================= OBJECTS =================
+const objs = [];
+function addObj(mesh, r, x, y, z) {
+  mesh.position.set(x, y, z);
+  scene.add(mesh);
+  const o = { mesh, r, v: new THREE.Vector3(), holders: [], piece: false, katana: false, hq: {}, off: {} };
+  objs.push(o);
+  return o;
+}
+function cube(s, color, x, y, z) {
+  return addObj(new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color })), s / 2, x, y, z);
+}
+cube(0.12, 0xd0a040, TABLE.x - 0.3, TABLE.top + 0.06, TABLE.z);
+cube(0.12, 0x4080d0, TABLE.x + 0.15, TABLE.top + 0.06, TABLE.z + 0.1);
+cube(0.2, 0xc04040, -2, 0.1, -2);
+cube(0.2, 0x40c060, -1, 0.1, -3);
+
+// Katana: blade along local -Z, hilt at +Z. Held blade-up.
+const katanaGroup = new THREE.Group();
+const blade = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.01, 0.9), new THREE.MeshStandardMaterial({ color: 0xdde6f0, metalness: 0.6, roughness: 0.3 }));
+blade.position.z = -0.45;
+katanaGroup.add(blade);
+const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 8), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+hilt.rotation.x = Math.PI / 2;
+hilt.position.z = 0.1;
+katanaGroup.add(hilt);
+const guard = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.012, 0.02), new THREE.MeshStandardMaterial({ color: 0x8a7a40 }));
+guard.position.z = -0.01;
+katanaGroup.add(guard);
+const katana = addObj(katanaGroup, 0.03, TABLE.x, TABLE.top + 0.02, TABLE.z);
+katana.katana = true;
+katanaGroup.rotation.y = Math.PI / 2;
+
+const hangRope = makeRope(-2.6, 2.4, -2.5, 1.6, 12);
+const clothPanel = makeCloth(2.2, 2.6, -5.7, 7, 6, 0.2);
+// ================= DUMMY =================
+const dummy = new THREE.Group();
+dummy.position.set(0, 0, -3.5);
+scene.add(dummy);
+const D = { hp: 10, dead: false, respawn: 0, wob: 0, rx: 0, rz: 0, vx: 0, vz: 0, tz: 0 };
+const dparts = [];
+function dpart(name, geo, x, y, z, r) {
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xd8c8a0 }));
+  m.position.set(x, y, z);
+  dummy.add(m);
+  const p = { name, mesh: m, r, cut: false, held: false, restLocal: new THREE.Vector3(x, y, z) };
+  dparts.push(p);
+  return p;
+}
+const dbase = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.3, 0.05, 16), new THREE.MeshStandardMaterial({ color: 0x4a3a2a }));
+dbase.position.y = 0.025;
+dummy.add(dbase);
+dpart('torso', new THREE.BoxGeometry(0.42, 0.6, 0.26), 0, 1.15, 0, 0.3);
+dpart('head', new THREE.SphereGeometry(0.14, 16, 12), 0, 1.72, 0, 0.15);
+dpart('armL', new THREE.BoxGeometry(0.12, 0.55, 0.12), -0.3, 1.15, 0, 0.12);
+dpart('armR', new THREE.BoxGeometry(0.12, 0.55, 0.12), 0.3, 1.15, 0, 0.12);
+dpart('legL', new THREE.BoxGeometry(0.16, 0.75, 0.18), -0.12, 0.45, 0, 0.2);
+dpart('legR', new THREE.BoxGeometry(0.16, 0.75, 0.18), 0.12, 0.45, 0, 0.2);
+
+const wallDecals = [];
+function wallSplat(p) {
+  const m = new THREE.Mesh(poolGeo, poolMat);
+  const s = 0.05 + Math.random() * 0.1;
+  m.scale.set(s, s, 1);
+  m.position.set(Math.max(-2.5, Math.min(2.5, p.x + (Math.random() - 0.5) * 0.3)), 0.8 + Math.random() * 1.5, -5.97);
+  scene.add(m);
+  wallDecals.push(m);
+  if (wallDecals.length > 40) scene.remove(wallDecals.shift());
+}
+function organs(at) {
+  makeRope(at.x, at.y, at.z, 0.9, 8, 0xc0606a, false);
+  makeRope(at.x, at.y + 0.2, at.z, 0.6, 10, 0xe8e0d0, false);
+}
+function tearPart(p, c) {
+  p.cut = true;
+  p.held = false;
+  const m = p.mesh;
+  m.getWorldPosition(tmp2);
+  dummy.remove(m);
+  scene.add(m);
+  m.position.copy(tmp2);
+  const v = c.userData.vel.clone().multiplyScalar(0.5).add(tmp3.set(0, 0.4, 0));
+  objs.push({ mesh: m, r: p.r * 0.8, v, holders: [], piece: true, katana: false, hq: {}, off: {}, py: tmp2.y });
+  spawnBlood(tmp2.clone(), 30, 1.2);
+  addPool(tmp2.x, tmp2.z);
+  wallSplat(tmp2);
+  if (p.name === 'head' || p.name === 'torso') killDummy(tmp2.clone());
+  if (p.name === 'torso') organs(tmp2.clone());
+  c.userData.dummyHeld = null;
+  D.tz = 0;
+}
+function killDummy(at) {
+  D.dead = true;
+  dummy.visible = false;
+  D.respawn = 3;
+  spawnBlood(at, 40, 1.5);
+  addPool(dummy.position.x, dummy.position.z);
+}
+function resetDummy() {
+  dummy.visible = true;
+  D.dead = false;
+  D.hp = 10;
+  dparts.forEach(p => {
+    if (p.mesh.parent !== dummy) { scene.remove(p.mesh); dummy.add(p.mesh); }
+    p.cut = false; p.held = false; p.mesh.visible = true;
+    p.mesh.position.copy(p.restLocal); p.mesh.rotation.set(0, 0, 0);
+  });
+  for (let i = objs.length - 1; i >= 0; i--) {
+    if (objs[i].piece) { scene.remove(objs[i].mesh); objs.splice(i, 1); }
+  }
+}
+function cutPart(p, at, vel) {
+  p.cut = true;
+  p.mesh.visible = false;
+  p.mesh.getWorldPosition(tmp2);
+  // the cut plane is the blade's own plane: spanned by the blade direction and the swing direction
+  const bladeDir = new THREE.Vector3(0, 0, -1).applyQuaternion(katanaGroup.getWorldQuaternion(new THREE.Quaternion()));
+  let n = new THREE.Vector3().crossVectors(bladeDir, vel);
+  if (n.lengthSq() < 1e-6) n = new THREE.Vector3(vel.z, 0, -vel.x);
+  if (n.lengthSq() < 1e-6) n.set(1, 0, 0);
+  n.normalize();
+  // halves are split across the plane normal (local Y of the piece is aligned to the normal)
+  const qa = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), n);
+  for (const sgn of [-1, 1]) {
+    const m = new THREE.Mesh(p.mesh.geometry, p.mesh.material);
+    m.quaternion.copy(qa);
+    m.scale.set(1, 0.5, 1);
+    m.position.copy(tmp2).addScaledVector(n, sgn * p.r * 0.5);
+    scene.add(m);
+    const v = vel.clone().multiplyScalar(0.3).addScaledVector(n, sgn * 1.2).add(new THREE.Vector3(0, 0.3, 0));
+    objs.push({ mesh: m, r: p.r * 0.5, v, holders: [], piece: true, katana: false, hq: {}, off: {}, py: m.position.y });
+  }
+  spawnBlood(at, 30, 1.2);
+  addPool(tmp2.x, tmp2.z);
+  wallSplat(tmp2);
+  if (p.name === 'head' || p.name === 'torso') killDummy(at);
+  if (p.name === 'torso') organs(tmp2.clone());
+}
+function punchDummy(at, dir) {
+  wallSplat(at);
+  D.hp -= 1;
+  D.wob = 0.3;
+  if (dir) { D.vx += dir.x * 5; D.vz += dir.z * 5; }
+  spawnBlood(at, 12, 0.8);
+  if (D.hp <= 0) killDummy(at);
+}
+
+// ================= BLOOD =================
+const bloodGeo = new THREE.SphereGeometry(0.012, 4, 4);
+const bloodMat = new THREE.MeshStandardMaterial({ color: 0xa00c10 });
+const poolGeo = new THREE.CircleGeometry(1, 14);
+const poolMat = new THREE.MeshStandardMaterial({ color: 0x4a0808 });
+const drops = [];
+const pools = [];
+function spawnBlood(p, n, power) {
+  for (let i = 0; i < n; i++) {
+    const m = new THREE.Mesh(bloodGeo, bloodMat);
+    m.position.copy(p);
+    scene.add(m);
+    drops.push({ m, v: new THREE.Vector3((Math.random() - 0.5) * 2 * power, Math.random() * power, (Math.random() - 0.5) * 2 * power), life: 1.5 });
+  }
+  if (drops.length > 400) { const d = drops.shift(); scene.remove(d.m); }
+}
+function addPool(x, z) {
+  const m = new THREE.Mesh(poolGeo, poolMat);
+  m.rotation.x = -Math.PI / 2;
+  m.position.set(x, 0.003, z);
+  const s = 0.12 + Math.random() * 0.2;
+  m.scale.set(s, s, 1);
+  scene.add(m);
+  pools.push(m);
+  if (pools.length > 60) scene.remove(pools.shift());
+}
+
+// ================= HANDS (fingers curl) =================
+function makeHand(c) {
+  const g = new THREE.Group();
+  const skin = new THREE.MeshStandardMaterial({ color: 0xe0b090 });
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 0.09), skin);
+  palm.position.z = -0.03;
+  g.add(palm);
+  const fingers = [];
+  for (let i = 0; i < 4; i++) {
+    const pivot = new THREE.Group();
+    pivot.position.set(-0.03 + i * 0.02, 0, -0.075);
+    const seg = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.06), skin);
+    seg.position.z = -0.03;
+    pivot.add(seg);
+    g.add(pivot);
+    fingers.push({ pivot, index: i === 0 });
+  }
+  const thumbPivot = new THREE.Group();
+  thumbPivot.position.set(0.045, 0, -0.02);
+  const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.015, 0.05), skin);
+  thumb.position.z = -0.025;
+  thumbPivot.add(thumb);
+  g.add(thumbPivot);
+  c.add(g);
+  return { g, fingers, thumb: thumbPivot };
+}
+
+// ================= CONTROLLERS =================
+const C = {};
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  rig.add(c);
+  c.userData = { src: null, vel: new THREE.Vector3(), prev: null, pb: {}, punchCd: 0, hand: null, trig: 0, grip: 0 };
+  c.addEventListener('connected', e => {
+    c.userData.src = e.data;
+    C[e.data.handedness] = c;
+    c.userData.hand = makeHand(c);
+  });
+  c.addEventListener('disconnected', () => { c.userData.src = null; });
+}
+// desktop fallback hand (so the scene is never empty)
+function gp(h) { const c = C[h]; return c && c.userData.src && c.userData.src.gamepad || null; }
+function axes(h) {
+  const g = gp(h);
+  if (!g) return [0, 0];
+  const a = g.axes;
+  return a.length >= 4 ? [a[2], a[3]] : [a[0] || 0, a[1] || 0];
+}
+function btn(h, i) { const g = gp(h); return !!(g && g.buttons[i] && g.buttons[i].pressed); }
+function val(h, i) { const g = gp(h); return g && g.buttons[i] ? g.buttons[i].value : 0; }
+// press/release callbacks on a button; i = 4 A/X, 5 B/Y, 0 trigger, 1 grip
+function edges(h, i, onDown, onUp) {
+  const c = C[h];
+  if (!c) return;
+  const now = btn(h, i);
+  const was = !!c.userData.pb[i];
+  if (now && !was && onDown) onDown();
+  if (!now && was && onUp) onUp();
+  c.userData.pb[i] = now;
+}
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; });
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ================= GRAB =================
+function nearest(h, radius) {
+  const c = C[h];
+  if (!c) return null;
+  c.getWorldPosition(tmp);
+  let best = null, bd = radius;
+  for (const o of objs) {
+    if (o.holders.length && o.holders.indexOf(h) < 0 && o.holders.length >= 2) continue;
+    const d = o.mesh.position.distanceTo(tmp);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+function grab(h) {
+  const c = C[h];
+  const o = nearest(h, 0.16);
+  if (!o) {
+    const sp = softNearest(h, 0.1);
+    if (sp) { sp.s.held = { k: sp.k, h }; C[h].userData.softHeld = sp; return; }
+    const dp = dparts.find(p => !p.cut && (p.name === 'torso' || p.name === 'head') && !D.dead && p.mesh.getWorldPosition(tmp2).distanceTo(C[h].getWorldPosition(tmp3)) < p.r + 0.08);
+    if (dp) { C[h].userData.dummyHeld = dp; dp.held = true; }
+    return;
+  }
+  if (o.holders.indexOf(h) >= 0) return;
+  c.getWorldPosition(tmp);
+  c.getWorldQuaternion(tmpQ);
+  const local = tmp2.copy(o.mesh.position).sub(tmp).applyQuaternion(tmpQ.clone().invert());
+  if (o.holders.length === 0) {
+    o.off[h] = local.clone();
+    o.hq[h] = o.katana ? new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)) : tmpQ.clone().invert().multiply(o.mesh.quaternion.clone());
+  } else {
+    o.off[h] = local.clone();
+    o.hq[h] = tmpQ.clone().invert().multiply(o.mesh.quaternion.clone());
+  }
+  o.holders.push(h);
+  c.userData.grabbed = o;
+}
+function release(h) {
+  const c = C[h];
+  if (c.userData.softHeld) { const sp = c.userData.softHeld; if (sp.s.held && sp.s.held.h === h) sp.s.held = null; c.userData.softHeld = null; }
+  if (c.userData.dummyHeld) { c.userData.dummyHeld.held = false; c.userData.dummyHeld = null; D.tz = 0; }
+  for (const o of objs) {
+    const i = o.holders.indexOf(h);
+    if (i < 0) continue;
+    o.holders.splice(i, 1);
+    if (o.holders.length === 0) {
+      o.v.copy(c.userData.vel).multiplyScalar(0.8);
+      if (o.v.length() > 6) o.v.setLength(6);
+    }
+  }
+  c.userData.grabbed = null;
+}
+
+
+// ================= ROPES AND CLOTH (verlet points + distance links) =================
+const soft = [];          // ropes and cloth panels
+const GRAV = -9.8;
+function makeRope(ax, ay, az, len, n, color = 0xb08a50, pinTop = true) {
+  const pts = [], prev = [];
+  for (let i = 0; i < n; i++) {
+    const p = new THREE.Vector3(ax, ay - i * len / (n - 1), az);
+    pts.push(p); prev.push(p.clone());
+  }
+  const links = [];
+  for (let i = 0; i < n - 1; i++) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1, 6), new THREE.MeshStandardMaterial({ color }));
+    scene.add(m);
+    links.push({ a: i, b: i + 1, rest: len / (n - 1), broken: false, mesh: m });
+  }
+  const r = { type: 'rope', pts, prev, links, pinned: Array.from({ length: n }, (_, i) => pinTop && i === 0), held: null };
+  soft.push(r);
+  return r;
+}
+function makeCloth(ax, ay, az, cols, rows, sp) {
+  const pts = [], prev = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const p = new THREE.Vector3(ax + i * sp, ay - j * sp, az);
+    pts.push(p); prev.push(p.clone());
+  }
+  const idx = (i, j) => j * cols + i;
+  const links = [];
+  const addLink = (a, b) => links.push({ a, b, rest: sp, broken: false });
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    if (i < cols - 1) addLink(idx(i, j), idx(i + 1, j));
+    if (j < rows - 1) addLink(idx(i, j), idx(i, j + 1));
+  }
+  const cells = [];
+  for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(18), 3));
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x6a2a3a, side: THREE.DoubleSide }));
+    scene.add(m);
+    cells.push({ i, j, mesh: m, corners: [idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1)] });
+  }
+  const pinned = pts.map((_, k) => Math.floor(k / cols) === 0);
+  const c = { type: 'cloth', pts, prev, links, cells, cols, rows, pinned, held: null };
+  soft.push(c);
+  return c;
+}
+function softNearest(h, radius) {
+  const c = C[h];
+  if (!c) return null;
+  c.getWorldPosition(tmp);
+  let best = null, bd = radius;
+  for (const s of soft) for (let k = 0; k < s.pts.length; k++) {
+    const d = s.pts[k].distanceTo(tmp);
+    if (d < bd) { bd = d; best = { s, k }; }
+  }
+  return best;
+}
+function stepSoft(dt) {
+  const sub = 4, h = dt / sub;
+  for (let it = 0; it < sub; it++) {
+    for (const s of soft) {
+      for (let k = 0; k < s.pts.length; k++) {
+        const held = s.held && s.held.k === k;
+        if (s.pinned ? s.pinned[k] : (s.type === 'rope' && k === 0)) continue;
+        if (held) continue;
+        const p = s.pts[k], q = s.prev[k];
+        const vx = (p.x - q.x) * 0.99, vy = (p.y - q.y) * 0.99, vz = (p.z - q.z) * 0.99;
+        q.copy(p);
+        p.x += vx; p.y += vy + GRAV * h * h; p.z += vz;
+        if (p.y < 0.01) { p.y = 0.01; }
+        if (Math.abs(p.z + 5.5) < 0.2 || p.z > 5.5) {}
+      }
+      for (let rep = 0; rep < 3; rep++) {
+        for (const l of s.links || []) {
+          if (l.broken) continue;
+          const A = s.pts[l.a], B = s.pts[l.b];
+          tmp.subVectors(B, A);
+          const d = tmp.length();
+          if (d < 1e-6) continue;
+          if (d > l.rest * 1.7) { l.broken = true; continue; }
+          const diff = (d - l.rest) / d * 0.5;
+          const pinA = s.pinned ? s.pinned[l.a] : (s.type === 'rope' && l.a === 0);
+          const pinB = s.pinned ? s.pinned[l.b] : (s.type === 'rope' && l.b === 0);
+          const heldA = s.held && s.held.k === l.a, heldB = s.held && s.held.k === l.b;
+          const wA = (pinA || heldA) ? 0 : 1, wB = (pinB || heldB) ? 0 : 1;
+          if (wA + wB === 0) continue;
+          const sA = diff * (wA / (wA + wB)) * 2, sB = diff * (wB / (wA + wB)) * 2;
+          A.addScaledVector(tmp, sA);
+          B.addScaledVector(tmp, -sB);
+        }
+      }
+    }
+  }
+  // draw: rope segments as oriented cylinders, cloth cells as triangles
+  for (const s of soft) {
+    if (s.type === 'rope') {
+      for (const l of s.links) {
+        l.mesh.visible = !l.broken;
+        if (l.broken) continue;
+        const A = s.pts[l.a], B = s.pts[l.b];
+        tmp.addVectors(A, B).multiplyScalar(0.5);
+        l.mesh.position.copy(tmp);
+        tmp2.subVectors(B, A);
+        const len = tmp2.length();
+        l.mesh.scale.set(1, Math.max(len, 0.001), 1);
+        l.mesh.quaternion.setFromUnitVectors(UP, tmp2.normalize());
+      }
+    } else {
+      for (const cell of s.cells) {
+        const ok = !s.links.some(l => l.broken && cell_has(cell, l, s));
+        cell.mesh.visible = ok;
+        const P = s.pts, c4 = cell.corners, arr = cell.mesh.geometry.attributes.position.array;
+        const order = [c4[0], c4[1], c4[2], c4[0], c4[2], c4[3]];
+        order.forEach((pi, n) => { arr[n * 3] = P[pi].x; arr[n * 3 + 1] = P[pi].y; arr[n * 3 + 2] = P[pi].z; });
+        cell.mesh.geometry.attributes.position.needsUpdate = true;
+        cell.mesh.geometry.computeVertexNormals();
+      }
+    }
+  }
+}
+function cell_has(cell, l, s) {
+  return cell.corners.includes(l.a) && cell.corners.includes(l.b);
+}
+// katana cuts a rope link when the blade passes its middle
+function cutSoft(mid, speed) {
+  if (speed < 1.0) return;
+  for (const s of soft) {
+    if (s.type !== 'rope') continue;
+    for (const l of s.links) {
+      if (l.broken) continue;
+      tmp.addVectors(s.pts[l.a], s.pts[l.b]).multiplyScalar(0.5);
+      if (tmp.distanceTo(mid) < 0.05) { l.broken = true; spawnBlood(tmp.clone(), 8, 0.6); }
+    }
+  }
+}
+
+// ================= STATE =================
+let paused = false;
+let focusOn = false;
+let focus = 1;
+let snapCool = 0;
+const settings = { move: 2.2, turn: 2.0, snap: false, sel: 0, remap: -1 };
+const MAP = { jump: { h: 'right', i: 4 }, focus: { h: 'right', i: 5 }, pause: { h: 'left', i: 4 } };
+const ROWS = ['Прыжок', 'Фокус', 'Пауза', 'Движение', 'Поворот', 'Режим поворота'];
+const ROWKEY = ['jump', 'focus', 'pause'];
+let stickLatch = 0;
+const rigState = { y: 0, vy: 0, onG: true, cr: 0 };
+
+// focus tint and meter (follow the camera)
+const tint = new THREE.Mesh(new THREE.PlaneGeometry(4, 3), new THREE.MeshBasicMaterial({ color: 0x3a6aff, transparent: true, opacity: 0.18, depthTest: false }));
+tint.position.set(0, 0, -0.3);
+tint.visible = false;
+camera.add(tint);
+const meterBg = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.02), new THREE.MeshBasicMaterial({ color: 0x000000, depthTest: false }));
+meterBg.position.set(-0.25, -0.22, -0.5);
+camera.add(meterBg);
+const meterFill = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.02), new THREE.MeshBasicMaterial({ color: 0x8fd3ff, depthTest: false }));
+meterFill.position.set(-0.25, -0.22, -0.49);
+camera.add(meterFill);
+
+// pause panel with settings (canvas text)
+const pc = document.createElement('canvas');
+pc.width = 512; pc.height = 256;
+const pctx = pc.getContext('2d');
+const panelTex = new THREE.CanvasTexture(pc);
+const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.4), new THREE.MeshBasicMaterial({ map: panelTex, transparent: true, depthTest: false }));
+panel.position.set(0, 0, -0.8);
+panel.visible = false;
+camera.add(panel);
+let panelDirty = true;
+function drawPanel() {
+  pctx.fillStyle = 'rgba(10,8,16,0.92)';
+  pctx.fillRect(0, 0, 512, 256);
+  pctx.fillStyle = '#e8c060';
+  pctx.font = 'bold 34px sans-serif';
+  pctx.textAlign = 'center';
+  pctx.fillText('ПАУЗА', 256, 44);
+  pctx.fillStyle = '#eae2d0';
+  pctx.font = '24px sans-serif';
+  pctx.textAlign = 'left';
+  const vals = [
+    'кнопка ' + MAP.jump.i + ' (' + MAP.jump.h + ')',
+    'кнопка ' + MAP.focus.i + ' (' + MAP.focus.h + ')',
+    'кнопка ' + MAP.pause.i + ' (' + MAP.pause.h + ')',
+    settings.move.toFixed(1),
+    settings.turn.toFixed(1),
+    settings.snap ? 'пошаговый' : 'плавный'
+  ];
+  pctx.font = '20px sans-serif';
+  ROWS.forEach((name, n) => {
+    const y = 84 + n * 26;
+    if (n === settings.sel) { pctx.fillStyle = 'rgba(232,192,96,0.25)'; pctx.fillRect(12, y - 20, 488, 26); }
+    pctx.fillStyle = settings.remap === n ? '#ff8a8a' : '#eae2d0';
+    pctx.textAlign = 'left';
+    pctx.fillText(name, 20, y);
+    pctx.textAlign = 'right';
+    pctx.fillText(settings.remap === n ? 'нажми кнопку...' : vals[n], 492, y);
+  });
+  pctx.textAlign = 'left';
+  pctx.fillStyle = '#9a8aa8';
+  pctx.font = '16px sans-serif';
+  pctx.fillText('левый стик - выбор, A - изменить, правый стик - значения, X - продолжить', 14, 246);
+  panelTex.needsUpdate = true;
+  panelDirty = false;
+}
+
+// ================= UPDATE =================
+function update(dt) {
+  // controller velocities and finger curl
+  for (const h of ['left', 'right']) {
+    const c = C[h];
+    if (!c) continue;
+    c.getWorldPosition(tmp);
+    if (!c.userData.prev) c.userData.prev = new THREE.Vector3().copy(tmp);
+    c.userData.vel.subVectors(tmp, c.userData.prev).divideScalar(Math.max(dt, 1e-4));
+    c.userData.prev.copy(tmp);
+    c.userData.trig = val(h, 0);
+    c.userData.grip = val(h, 1);
+    const hd = c.userData.hand;
+    if (hd) {
+      const index = c.userData.trig;
+      const other = c.userData.grip;
+      hd.fingers.forEach(f => { f.pivot.rotation.x = (f.index ? index : other) * 1.4; });
+      hd.thumb.rotation.x = other * 0.9;
+    }
+  }
+
+  // X: pause (works while paused)
+  edges('left', 4, () => { paused = !paused; panel.visible = paused; panelDirty = true; });
+  if (paused) {
+    const R = axes('right');
+    if (!C.right && !C.left) { /* keyboard */ }
+    settings.move = Math.max(1, Math.min(5, settings.move - R[1] * dt * 1.5));
+    settings.turn = Math.max(0.5, Math.min(4, settings.turn + R[0] * dt * 2));
+    edges('right', 4, () => { settings.snap = !settings.snap; panelDirty = true; });
+    if (panelDirty) drawPanel();
+    return;
+  }
+
+  let L = axes('left'), R = axes('right');
+  if (!C.left && !C.right) {
+    L = [(keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), (keys.KeyS ? 1 : 0) - (keys.KeyW ? 1 : 0)];
+    R = [(keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0), (keys.ShiftLeft ? 1 : 0)];
+  }
+
+  // turn: smooth or snap (30 degrees)
+  if (settings.snap) {
+    snapCool -= dt;
+    if (Math.abs(R[0]) > 0.7 && snapCool <= 0) { rig.rotation.y -= Math.sign(R[0]) * Math.PI / 6; snapCool = 0.3; }
+  } else {
+    rig.rotation.y -= R[0] * settings.turn * dt;
+  }
+
+  // move relative to where the head looks
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd);
+  fwd.y = 0;
+  if (fwd.lengthSq() > 0) fwd.normalize();
+  const right = new THREE.Vector3().crossVectors(fwd, UP);
+  rig.position.x += (fwd.x * -L[1] + right.x * L[0]) * settings.move * dt;
+  rig.position.z += (fwd.z * -L[1] + right.z * L[0]) * settings.move * dt;
+  rig.position.x = Math.max(-5.6, Math.min(5.6, rig.position.x));
+  rig.position.z = Math.max(-5.6, Math.min(5.6, rig.position.z));
+
+  // crouch: right stick down
+  const crT = R[1] > 0.6 ? 0.5 : 0;
+  rigState.cr += (crT - rigState.cr) * Math.min(1, dt * 10);
+
+  // jump: A (right)
+  edges(MAP.jump.h, MAP.jump.i, () => { if (rigState.onG) { rigState.vy = 4.6; rigState.onG = false; } });
+  rigState.vy -= 11 * dt;
+  rigState.y += rigState.vy * dt;
+  if (rigState.y <= 0) { rigState.y = 0; rigState.vy = 0; rigState.onG = true; }
+  rig.position.y = rigState.y - rigState.cr;
+
+  // focus: B (right) toggles
+  edges(MAP.focus.h, MAP.focus.i, () => { focusOn = !focusOn; });
+  let scale = 1;
+  if (focusOn && focus > 0) { scale = 0.3; focus -= dt * 0.35; }
+  else focus = Math.min(1, focus + dt * 0.05);
+  if (focus <= 0) focusOn = false;
+  tint.visible = focusOn;
+  meterFill.scale.x = Math.max(0.001, focus);
+  meterFill.position.x = -0.25 - (1 - focus) * 0.1;
+  const sdt = dt * scale;
+
+  // grab: trigger pressed hard grabs, released lets go
+  for (const h of ['left', 'right']) {
+    const c = C[h];
+    if (!c) continue;
+    if (c.userData.trig > 0.6 && !c.userData.gripping) { c.userData.gripping = true; grab(h); }
+    if (c.userData.trig < 0.35 && c.userData.gripping) { c.userData.gripping = false; release(h); }
+  }
+
+  for (const h of ['left', 'right']) {
+    const c = C[h];
+    if (!c) continue;
+    if (c.userData.softHeld) {
+      const sp = c.userData.softHeld;
+      c.getWorldPosition(tmp);
+      sp.s.pts[sp.k].copy(tmp);
+      sp.s.prev[sp.k].copy(tmp);
+    }
+    const dp = c.userData.dummyHeld;
+    if (dp && !dp.cut) {
+      c.getWorldPosition(tmp);
+      dummy.worldToLocal(tmp);
+      if (dp.name === 'torso' || dp.name === 'head') D.tz = Math.max(-0.6, Math.min(0.6, -tmp.x * 1.5));
+      tmp2.copy(tmp).sub(dp.restLocal);
+      if (tmp2.length() > 0.45) tearPart(dp, c);
+      else {
+        const t = Math.min(1, tmp2.length() / 0.45);
+        dp.mesh.material.emissive.setRGB(t * 0.6, 0, 0);
+        dp.mesh.position.lerp(tmp, 0.4 * (1 - t * 0.6));
+      }
+    }
+  }
+  // objects: held ones follow hands, free ones fall
+  for (const o of objs) {
+    if (o.holders.length > 0) {
+      // position: average of the hands that hold it, plus each hand's own offset
+      tmp.set(0, 0, 0);
+      let n = 0;
+      for (const h of o.holders) {
+        const c = C[h];
+        if (!c) continue;
+        c.getWorldPosition(tmp2);
+        c.getWorldQuaternion(tmpQ);
+        tmp3.copy(o.off[h]).applyQuaternion(tmpQ);
+        tmp.add(tmp2).add(tmp3);
+        n++;
+      }
+      if (n === 0) continue;
+      tmp.divideScalar(n);
+      o.mesh.position.copy(tmp);
+      const primary = C[o.holders[0]];
+      if (primary) {
+        primary.getWorldQuaternion(tmpQ);
+        o.mesh.quaternion.copy(tmpQ).multiply(o.hq[o.holders[0]] || new THREE.Quaternion());
+      }
+      o.v.set(0, 0, 0);
+      o.py = o.mesh.position.y;
+      continue;
+    }
+    o.v.y -= 9.8 * sdt;
+    o.mesh.position.addScaledVector(o.v, sdt);
+    const p = o.mesh.position;
+    const inTable = Math.abs(p.x - TABLE.x) < TABLE.hx && Math.abs(p.z - TABLE.z) < TABLE.hz;
+    const surface = inTable ? TABLE.top : 0;
+    if (o.py >= surface + o.r - 0.001 && p.y < surface + o.r) {
+      p.y = surface + o.r;
+      if (o.v.y < -0.5) o.v.y *= -0.3; else o.v.y = 0;
+      o.v.x *= 0.7; o.v.z *= 0.7;
+    }
+    p.x = Math.max(-5.6, Math.min(5.6, p.x));
+    p.z = Math.max(-5.6, Math.min(5.6, p.z));
+    o.py = p.y;
+  }
+  // object to object: push apart when spheres overlap
+  for (let i = 0; i < objs.length; i++) {
+    for (let j = i + 1; j < objs.length; j++) {
+      const a = objs[i], b = objs[j];
+      if (a.holders.length || b.holders.length) continue;
+      tmp.subVectors(b.mesh.position, a.mesh.position);
+      const d = tmp.length();
+      const min = a.r + b.r;
+      if (d > 0 && d < min) {
+        tmp.multiplyScalar((min - d) / d * 0.5);
+        a.mesh.position.sub(tmp);
+        b.mesh.position.add(tmp);
+      }
+    }
+  }
+  // objects against the dummy: keep them out of its body
+  for (const o of objs) {
+    if (o.holders.length || o.piece === false && o.katana) continue;
+    for (const p of dparts) {
+      if (p.cut || D.dead) continue;
+      p.mesh.getWorldPosition(tmp2);
+      tmp.subVectors(o.mesh.position, tmp2);
+      const d = tmp.length();
+      const min = o.r + p.r * 0.7;
+      if (d > 0 && d < min) o.mesh.position.addScaledVector(tmp, (min - d) / d);
+    }
+  }
+
+  stepSoft(dt);
+  // katana cuts: blade middle passes a dummy part fast enough
+  const kObj = objs.find(o => o.katana);
+  if (kObj && kObj.holders.length && !D.dead) {
+    const h = kObj.holders[0];
+    const c = C[h];
+    if (c && c.userData.vel.length() > 1.0) {
+      const mid = katanaGroup.localToWorld(new THREE.Vector3(0, 0, -0.45));
+      cutSoft(mid, c.userData.vel.length());
+      for (const p of dparts) {
+        if (p.cut) continue;
+        p.mesh.getWorldPosition(tmp2);
+        if (tmp2.distanceTo(mid) < p.r + 0.05) cutPart(p, mid, c.userData.vel);
+      }
+    }
+  }
+  // fist punches: closed hand moving fast into a part
+  for (const h of ['left', 'right']) {
+    const c = C[h];
+    if (!c || D.dead) continue;
+    c.userData.punchCd = Math.max(0, (c.userData.punchCd || 0) - dt);
+    const holdingKatana = kObj && kObj.holders.indexOf(h) >= 0;
+    if (holdingKatana || c.userData.grabbed) continue;
+    if (c.userData.trig < 0.5 || c.userData.vel.length() < 0.5 || c.userData.punchCd > 0) continue;
+    c.getWorldPosition(tmp);
+    for (const p of dparts) {
+      if (p.cut) continue;
+      p.mesh.getWorldPosition(tmp2);
+      if (tmp2.distanceTo(tmp) < p.r + 0.06) {
+        punchDummy(tmp.clone(), c.userData.vel.clone().normalize());
+        c.userData.punchCd = 0.35;
+        break;
+      }
+    }
+  }
+
+  // dummy wobble and respawn
+  for (const p of dparts) if (!p.cut && !p.held) { p.mesh.position.lerp(p.restLocal, Math.min(1, dt * 3)); p.mesh.material.emissive.setRGB(0, 0, 0); }
+  // body spring: tilts away from hits and toward a pulled torso, then comes back
+  const k = 40, damp = 4;
+  D.vx += (-k * D.rx - damp * D.vx) * dt;
+  D.vz += (-k * (D.rz - D.tz) - damp * D.vz) * dt;
+  D.rx = Math.max(-0.6, Math.min(0.6, D.rx + D.vx * dt));
+  D.rz = Math.max(-0.6, Math.min(0.6, D.rz + D.vz * dt));
+  dummy.rotation.x = D.rx;
+  dummy.rotation.z = D.rz;
+  D.wob *= 0.9;
+  if (D.dead) { D.respawn -= dt; if (D.respawn <= 0) resetDummy(); }
+
+  // blood
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const d = drops[i];
+    d.v.y -= 9.8 * dt;
+    d.m.position.addScaledVector(d.v, dt);
+    d.life -= dt;
+    if (d.m.position.y < 0.01) { d.m.position.y = 0.01; d.v.set(0, 0, 0); }
+    if (d.life <= 0) { scene.remove(d.m); drops.splice(i, 1); }
+  }
+
+  // mirror refresh (every 3 frames)
+  mirrorTick++;
+  if (mirrorTick % 3 === 0) { mirror.visible = false; cubeCam.update(renderer, scene); mirror.visible = true; }
+}
+
+// ================= START =================
+const go = document.getElementById('go');
+go.addEventListener('click', () => {
+  if (!navigator.xr) { go.textContent = 'WebXR не поддерживается'; return; }
+  navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] })
+    .then(s => { renderer.xr.setSession(s); go.style.display = 'none'; })
+    .catch(e => { go.textContent = 'Не удалось: ' + e.message; });
+});
+let last = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt);
+  renderer.render(scene, camera);
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script></body></html>
